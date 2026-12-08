@@ -8,6 +8,7 @@ from math import cos, isfinite, nan, sin, tau
 
 import numpy as np
 from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
@@ -67,7 +68,7 @@ def _sensors(value: str | None) -> dict[str, object] | None:
         return None
     try:
         payload = json.loads(value)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -133,7 +134,7 @@ def _feature_names(transformer: FunctionTransformer, _input_features: object) ->
 
 
 def build_preprocessor(*, include_major_version: bool = False) -> Pipeline:
-    """Build an unfitted transformer for a fold or the final fit. NaNs are retained."""
+    """Build an unfitted transformer that learns fill values from its training rows."""
     categories = (*RAW_CATEGORIES, "utc_weekday")
     if include_major_version:
         categories += ("app_major_version",)
@@ -147,9 +148,17 @@ def build_preprocessor(*, include_major_version: bool = False) -> Pipeline:
         feature_names_out=_feature_names,
     )
     as_float = FunctionTransformer(np.asarray, kw_args={"dtype": float}, feature_names_out="one-to-one")
+    numeric = Pipeline([
+        ("impute", SimpleImputer(strategy="median", keep_empty_features=True)),
+        ("scale", StandardScaler()),
+    ])
+    presence = Pipeline([
+        ("as_float", as_float),
+        ("impute", SimpleImputer(strategy="most_frequent", keep_empty_features=True)),
+    ])
     transform = ColumnTransformer([
-        ("numeric", StandardScaler(), slice(0, numeric_end)),
-        ("presence", as_float, slice(numeric_end, presence_end)),
+        ("numeric", numeric, slice(0, numeric_end)),
+        ("presence", presence, slice(numeric_end, presence_end)),
         ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
          slice(presence_end, len(columns))),
     ])
