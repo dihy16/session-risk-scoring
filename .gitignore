@@ -1,1 +1,6 @@
 /outputs/
+/.venv/
+/sessions_train.csv
+/stream_sessions.csv
+__pycache__/
+*.egg-info/

@@ -2,32 +2,28 @@
 
 Train a baseline on `sessions_train.csv` and replay `stream_sessions.csv` one session at a time. The pipeline should load a committed model artifact and emit a risk score for each scored session. The supplied assignment brief gives three days from receipt and prioritizes reliable stream handling and reproducibility.
 
-**Start here.** Package the training and replay CLIs for a fresh checkout. The EDA, grouped validation, trained pipeline, and queued replay CLI are in place.
+**Start here.** Run `make setup`, `make test`, and `make replay` from a fresh checkout. See the [README](README.md) for prerequisites and the override for a CSV stored elsewhere.
 
 ## Handoff checkpoint
 
-- The [EDA notebook](notebooks/eda.ipynb), training code, model artifact, and replay code are ready for packaging. The supplied assignment brief and both CSVs currently sit at the repository root as local files.
+- The [EDA notebook](notebooks/eda.ipynb), training code, model artifact, and replay code are in the repository. The supplied assignment brief and both CSVs are local files. Reviewers can use their own copy of the stream CSV.
 - `sessions_train.csv` has 15,368 labeled sessions from 140 accounts. There are 646 positives (4.20%), and six accounts contribute 583 of them. `stream_sessions.csv` has 4,430 unlabeled sessions from 40 disjoint accounts. It is the replay input and the reviewers' hidden test set.
 - `split.py` exposes `iter_account_folds()` with deterministic 5-fold `StratifiedGroupKFold` and shuffling disabled. Every account appears in validation once. The five validation folds contain 173, 134, 117, 101, and 121 positive sessions. Each fit uses roughly 80% of the labeled rows.
 - `features.py` exposes `build_preprocessor(include_major_version=False)`. It extracts UTC time, sensor counts and per-sensor flags and statistics, permission counts and flags, and optional app major version. The schema has eight sensor names and ten permission names. Unfamiliar names can still contribute to counts. Use the structured OS and build fields, which match the parsed client values. The supplied `hour_of_day` has unclear semantics, and 102 of the 120 full app versions occur in just one training account each. Leave out those two fields, `noise_*`, and both IDs from model inputs.
 - Numeric imputation uses training medians before scaling. Unknown presence flags use their most frequent training value, while observed flags keep their zeros and ones. All-missing numeric or flag columns use zero. The categorical encoder handles unseen values. Five unit tests passed, and both preprocessing configurations produced finite features across all five folds and all 4,430 replay rows.
 
-From the repository root in a Python 3.11+ environment, install the package with `python -m pip install -e .`, inspect the folds with `python -m session_risk.split`, and run the checked-in tests with `python -m unittest discover -s tests`.
+From the repository root, use `make setup` to install the pinned dependencies in a Python 3.11 virtual environment. Use `make test` for the checked-in tests. To inspect the folds, run `python -m session_risk.split` inside the virtual environment.
 
-## Intended project structure
+## Project structure
 
 ```text
 session-risk-scoring/
 ├── README.md
 ├── PLAN.md
-├── ASSIGNMENT.md
 ├── Makefile
 ├── pyproject.toml
 ├── requirements.txt
 ├── .gitignore
-├── data/
-│   ├── sessions_train.csv
-│   └── stream_sessions.csv
 ├── notebooks/
 │   └── eda.ipynb
 ├── src/
@@ -45,7 +41,7 @@ session-risk-scoring/
     └── test_replay.py
 ```
 
-During packaging, move the CSVs into `data/` and update the notebook, splitter, training, and replay defaults together. Generate replay output in the Git-ignored `outputs/` directory. Commit the trained artifact under `artifacts/`.
+The CSVs can stay in the repository root for the existing defaults. Reviewers can also supply a stream file with `make replay INPUT="/path/to/stream_sessions.csv"`. Both default CSV paths, `.venv/`, and `outputs/` are Git-ignored. The trained artifact is tracked under `artifacts/`.
 
 ## Day 1 — Train and evaluate the baseline
 
@@ -70,6 +66,8 @@ The baseline reached mean validation average precision of **0.8932**. Fold score
 
 ## Day 3 — Package, verify, and submit
 
-8. **Make the project reproducible.** Pin dependencies, document the runtime and prerequisites, use project-relative paths, and put machine-specific configuration in documented environment variables. Add a `Makefile` with setup and replay targets and commit the trained model artifact. Keep committing as each milestone is completed.
+8. **Make the project reproducible.** Use the `Makefile` and pinned `requirements.txt` to install and replay in a Python 3.11 virtual environment. Replay uses the committed model artifact and the reviewer's supplied CSV.
 9. **Finish the README.** Include exact setup and replay commands from a fresh checkout, any manual steps, and the expected output. Explain feature choices, evaluation and uncertainty, architecture and trade-offs, artifact loading, malformed-record handling, model-load failures, and how slow consumption affects processing. Describe what would change at 100× volume and what production would require. Record assumptions where the brief leaves a choice open.
 10. **Test a fresh clone and submit.** Follow the README in a clean environment, run the replay, inspect the output, and fix missing setup steps. Submit the public GitHub repository link with the code, model artifact, Makefile, and README.
+
+**Revisit Docker after packaging.** Use a Python 3.11 virtual environment with pinned dependencies for the submission. Revisit Docker as an optional way to run replay after the virtual environment setup passes the fresh-clone test.
