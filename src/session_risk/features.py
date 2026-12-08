@@ -1,0 +1,156 @@
+"""Shared session feature extraction, scaling, and categorical encoding."""
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime
+from math import cos, isfinite, nan, sin, tau
+
+import numpy as np
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
+
+Session = Mapping[str, str | None]
+
+# These names form the supported feature schema. Unknown names still count toward totals.
+SENSORS = ("accel", "baro", "grav", "gyro", "light", "mag", "prox", "rot")
+PERMISSIONS = (
+    "accounts", "camera", "contacts", "loc.coarse", "loc.fine", "net.state",
+    "phone.state", "sms", "storage.read", "wifi.state",
+)
+SENSOR_STATS = ("mean", "var", "n")
+RAW_NUMERIC_FIELDS = (
+    "handshake_ms", "retry_count", "sensor_consistency", "session_duration_s",
+    "scan_duration_ms", "visible_network_count", "battery_level", "storage_free_ratio",
+    "ram_used_ratio", "process_count", "step_ratio",
+)
+RAW_CATEGORIES = ("connection_type", "os_family", "app_build_channel")
+APP_MAJOR_VERSION = re.compile(r"\bgcapp(?:\s*[/\-]\s*|\s+v\s*)(\d+)\.\d+\.\d+\b", re.IGNORECASE)
+
+NUMERIC_FEATURES = (
+    *RAW_NUMERIC_FIELDS, "utc_hour_sin", "utc_hour_cos", "sensor_count", "permission_count",
+    *(f"sensor_{name}_{stat}" for name in SENSORS for stat in SENSOR_STATS),
+)
+PRESENCE_FEATURES = (
+    *(f"sensor_{name}_present" for name in SENSORS),
+    *(f"permission_{name}_present" for name in PERMISSIONS),
+)
+
+
+def _text(value: str | None) -> str | None:
+    return (value or "").strip().casefold() or None
+
+
+def _number(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return nan
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return nan
+    return number if isfinite(number) else nan
+
+
+def _utc_timestamp(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        timestamp = datetime.fromisoformat(value.strip())
+        return timestamp.astimezone(UTC) if timestamp.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _sensors(value: str | None) -> dict[str, object] | None:
+    if not value:
+        return None
+    try:
+        payload = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return {name.strip().casefold(): stats for name, stats in payload.items() if name.strip()}
+
+
+def _permissions(value: str | None) -> set[str] | None:
+    normalized = _text(value)
+    if normalized is None:
+        return None
+    return {name for token in normalized.split(";") if (name := token.strip())}
+
+
+def extract_session_features(
+    session: Session, *, include_major_version: bool = False
+) -> dict[str, float | int | str | None]:
+    """Extract model inputs while preserving missing numbers and categories."""
+    features: dict[str, float | int | str | None] = {
+        field: _number(session.get(field)) for field in RAW_NUMERIC_FIELDS
+    }
+    features.update({field: _text(session.get(field)) for field in RAW_CATEGORIES})
+
+    timestamp = _utc_timestamp(session.get("event_ts"))
+    angle = tau * timestamp.hour / 24 if timestamp is not None else nan
+    features["utc_hour_sin"] = sin(angle)
+    features["utc_hour_cos"] = cos(angle)
+    features["utc_weekday"] = str(timestamp.weekday()) if timestamp is not None else None
+
+    payload = _sensors(session.get("sensor_payload"))
+    readings_by_sensor = payload or {}
+    features["sensor_count"] = len(payload) if payload is not None else nan
+    for name in SENSORS:
+        features[f"sensor_{name}_present"] = int(name in payload) if payload is not None else nan
+        readings = readings_by_sensor.get(name)
+        for stat in SENSOR_STATS:
+            value = readings.get(stat) if isinstance(readings, dict) else None
+            features[f"sensor_{name}_{stat}"] = _number(value)
+
+    permissions = _permissions(session.get("granted_permissions"))
+    features["permission_count"] = len(permissions) if permissions is not None else nan
+    for name in PERMISSIONS:
+        features[f"permission_{name}_present"] = int(name in permissions) if permissions is not None else nan
+
+    if include_major_version:
+        version = APP_MAJOR_VERSION.search(session.get("client_ua") or "")
+        features["app_major_version"] = version.group(1) if version else None
+
+    return features
+
+
+def _feature_matrix(
+    sessions: Iterable[Session], *, columns: tuple[str, ...], include_major_version: bool
+) -> np.ndarray:
+    rows = []
+    for session in sessions:
+        features = extract_session_features(session, include_major_version=include_major_version)
+        rows.append([features[column] for column in columns])
+    return np.asarray(rows, dtype=object).reshape(len(rows), len(columns))
+
+
+def _feature_names(transformer: FunctionTransformer, _input_features: object) -> tuple[str, ...]:
+    return transformer.kw_args["columns"]
+
+
+def build_preprocessor(*, include_major_version: bool = False) -> Pipeline:
+    """Build an unfitted transformer for a fold or the final fit. NaNs are retained."""
+    categories = (*RAW_CATEGORIES, "utc_weekday")
+    if include_major_version:
+        categories += ("app_major_version",)
+    columns = (*NUMERIC_FEATURES, *PRESENCE_FEATURES, *categories)
+    numeric_end = len(NUMERIC_FEATURES)
+    presence_end = numeric_end + len(PRESENCE_FEATURES)
+
+    extract = FunctionTransformer(
+        _feature_matrix,
+        kw_args={"columns": columns, "include_major_version": include_major_version},
+        feature_names_out=_feature_names,
+    )
+    as_float = FunctionTransformer(np.asarray, kw_args={"dtype": float}, feature_names_out="one-to-one")
+    transform = ColumnTransformer([
+        ("numeric", StandardScaler(), slice(0, numeric_end)),
+        ("presence", as_float, slice(numeric_end, presence_end)),
+        ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
+         slice(presence_end, len(columns))),
+    ])
+    return Pipeline([("extract", extract), ("transform", transform)])
