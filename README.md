@@ -13,8 +13,8 @@ Prerequisites are Git, Python 3.11 with `venv` and `pip`, GNU Make, and internet
 Start by cloning the repository into a new directory.
 
 ```sh
-git clone https://github.com/dihy16/ml-intern-assignment.git
-cd ml-intern-assignment
+git clone https://github.com/dihy16/session-risk-scoring.git
+cd session-risk-scoring
 ```
 
 Place your supplied `stream_sessions.csv` in the repository root and run the setup, tests, and replay in order.
