@@ -46,6 +46,18 @@ The risk score is the model's class-1 probability in `[0, 1]`, with larger value
 
 Each successful run closes both output files before reporting completion. A rerun replaces them. The setup and full replay were verified in a fresh local clone with an isolated virtual environment and an input CSV outside the checkout. All ten tests passed, score order matched input order, and every score was finite and in range. A missing model preserved existing output files.
 
+## Assumptions and decisions
+
+The brief leaves the evaluation objective, replay timing, and malformed-record policy open. The implementation makes the following choices.
+
+| Open question | Decision and rationale |
+|---|---|
+| What should validation represent? | Generalization to unseen accounts, matching the disjoint replay accounts. Keep accounts together in cross-validation. |
+| When should a score trigger an alert? | Emit the class-1 probability. Choosing an alert threshold needs a review budget or false-positive cost that the brief leaves unspecified. |
+| How quickly should events arrive? | Preserve file order and replay as fast as the consumer allows by default. `--rate` caps ingestion independently of event timestamps. |
+| Which missing values are acceptable? | Treat blank battery level and sensor consistency as expected missing data. Reject malformed required fields so an invalid session gets an explicit rejection reason. |
+| What constitutes a record? | One physical CSV line, as in the supplied file. This allows recovery at the next line after malformed CSV syntax. |
+
 ## Model
 
 The labeled dataset contains 15,368 sessions from 140 accounts, including 646 suspicious sessions (4.2%). The unlabeled replay dataset contains 4,430 sessions from 40 different accounts. The [EDA notebook](notebooks/eda.ipynb) profiles missing values, class balance, account timelines, identifier overlap, raw-field relationships, and the eight malformed replay cases.
@@ -101,16 +113,30 @@ The equivalent commands in Windows PowerShell use the interpreter under `Scripts
 
 The shared CSV loader validates IDs, duplicate sessions, and binary labels. The splitter reports the fold allocation counts. Training reports each fold's average precision, refits on all 15,368 labeled sessions, and saves `artifacts/session_risk.joblib`. It reloads a temporary artifact to verify matching probabilities before replacing the final model. Replay loads that pipeline once at startup and performs a scoring check before opening either output.
 
-## Replay pipeline
+## Architecture
+
+Training and replay are separate CLI entry points connected by the saved model artifact. Training fits feature preprocessing and logistic regression together. Replay loads that fitted pipeline and reuses its transformations for inference.
+
+### Offline training
 
 ```mermaid
 flowchart LR
+    T[sessions_train.csv] --> CV[Five-fold account-grouped validation]
+    CV --> F[Refit pipeline on all labeled rows]
+    F --> M[session_risk.joblib]
+```
+
+### Streaming inference
+
+```mermaid
+flowchart TD
     CSV[stream_sessions.csv] --> P[CSV producer thread]
     P --> Q[Bounded FIFO queue]
-    Q --> C[Validation and scoring consumer]
-    M[Saved model] --> C
-    C -->|Scoreable row| S[scores.csv]
-    C -->|Malformed row| R[rejected.jsonl]
+    Q --> V[Record validation]
+    V -->|Valid row| C[Saved preprocessing and model inference]
+    V -->|Malformed row| R[rejected.jsonl]
+    M[session_risk.joblib] -->|Load once at startup| C
+    C --> S[scores.csv]
 ```
 
 The producer thread and consumer run in one Python process using the standard library's CSV reader, queue, and logging facilities. This keeps installation small and makes backpressure, ordering, and failure handling easy to exercise through a local replay. The model runs in the main thread, and the producer waits for capacity when the bounded FIFO queue fills. Scoring throughput is limited by one consumer.
@@ -148,4 +174,4 @@ At 100× the volume, first measure arrival rate and inference throughput, then b
 
 Production would require input checkpoints, durable scored output, retry policies, model version tracking and rollback, and alerts for queue depth, latency, rejection rate, feature drift, and labeled performance.
 
-The [implementation plan](PLAN.md) tracks follow-up experiments on balanced class weights, sensor count versus per-sensor details, app major version, missing-value indicators, and log transforms. These comparisons are pending. Docker packaging is also a follow-up after the verified virtual environment setup.
+Follow-up experiments include balanced class weights, sensor count versus per-sensor details, app major version, missing-value indicators, and log transforms. These comparisons are pending. Docker packaging is also a follow-up after the verified virtual environment setup.
