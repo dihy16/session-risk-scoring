@@ -8,6 +8,8 @@ from pathlib import Path
 
 from sklearn.model_selection import StratifiedGroupKFold
 
+from session_risk.data import read_labeled_sessions
+
 N_FOLDS = 5
 
 
@@ -27,29 +29,12 @@ def iter_account_folds(
 
 
 def read_split_inputs(path: Path) -> tuple[list[str], list[str], list[int]]:
-    session_ids, account_ids, labels = [], [], []
-    seen_sessions = set()
-    with path.open(encoding="utf-8-sig", newline="") as file:
-        reader = csv.DictReader(file, strict=True)
-        required = {"session_id", "account_id", "label"}
-        missing = required - set(reader.fieldnames or [])
-        if missing:
-            raise ValueError(f"Missing CSV columns: {', '.join(sorted(missing))}")
-
-        for row in reader:
-            session_id = (row["session_id"] or "").strip()
-            account_id = (row["account_id"] or "").strip()
-            label = (row["label"] or "").strip()
-            if not session_id or not account_id or label not in {"0", "1"}:
-                raise ValueError(f"CSV line {reader.line_num} requires both IDs and a binary label.")
-            if session_id in seen_sessions:
-                raise ValueError(f"Duplicate session_id on CSV line {reader.line_num}: {session_id}")
-
-            seen_sessions.add(session_id)
-            session_ids.append(session_id)
-            account_ids.append(account_id)
-            labels.append(int(label))
-    return session_ids, account_ids, labels
+    sessions = read_labeled_sessions(path)
+    return (
+        [session["session_id"] for session in sessions],
+        [session["account_id"] for session in sessions],
+        [int(session["label"]) for session in sessions],
+    )
 
 
 def fold_counts(indices: list[int], labels: list[int], account_ids: list[str]) -> tuple[int, int, int, int]:

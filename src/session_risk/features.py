@@ -27,6 +27,10 @@ RAW_NUMERIC_FIELDS = (
     "ram_used_ratio", "process_count", "step_ratio",
 )
 RAW_CATEGORIES = ("connection_type", "os_family", "app_build_channel")
+RAW_FEATURE_FIELDS = (
+    "event_ts", "sensor_payload", "granted_permissions", "client_ua",
+    *RAW_NUMERIC_FIELDS, *RAW_CATEGORIES,
+)
 APP_MAJOR_VERSION = re.compile(r"\bgcapp(?:\s*[/\-]\s*|\s+v\s*)(\d+)\.\d+\.\d+\b", re.IGNORECASE)
 
 NUMERIC_FEATURES = (
@@ -43,7 +47,8 @@ def _text(value: str | None) -> str | None:
     return (value or "").strip().casefold() or None
 
 
-def _number(value: object) -> float:
+def parse_number(value: object) -> float:
+    """Return a finite number or NaN for missing and invalid values."""
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return nan
     try:
@@ -53,7 +58,8 @@ def _number(value: object) -> float:
     return number if isfinite(number) else nan
 
 
-def _utc_timestamp(value: str | None) -> datetime | None:
+def parse_utc_timestamp(value: str | None) -> datetime | None:
+    """Parse a timezone-aware timestamp and convert it to UTC."""
     if not value:
         return None
     try:
@@ -63,7 +69,8 @@ def _utc_timestamp(value: str | None) -> datetime | None:
         return None
 
 
-def _sensors(value: str | None) -> dict[str, object] | None:
+def parse_sensor_payload(value: str | None) -> dict[str, object] | None:
+    """Parse the sensor JSON object without validating individual readings."""
     if not value:
         return None
     try:
@@ -72,7 +79,7 @@ def _sensors(value: str | None) -> dict[str, object] | None:
         return None
     if not isinstance(payload, dict):
         return None
-    return {name.strip().casefold(): stats for name, stats in payload.items() if name.strip()}
+    return payload
 
 
 def _permissions(value: str | None) -> set[str] | None:
@@ -87,17 +94,19 @@ def extract_session_features(
 ) -> dict[str, float | int | str | None]:
     """Extract model inputs while preserving missing numbers and categories."""
     features: dict[str, float | int | str | None] = {
-        field: _number(session.get(field)) for field in RAW_NUMERIC_FIELDS
+        field: parse_number(session.get(field)) for field in RAW_NUMERIC_FIELDS
     }
     features.update({field: _text(session.get(field)) for field in RAW_CATEGORIES})
 
-    timestamp = _utc_timestamp(session.get("event_ts"))
+    timestamp = parse_utc_timestamp(session.get("event_ts"))
     angle = tau * timestamp.hour / 24 if timestamp is not None else nan
     features["utc_hour_sin"] = sin(angle)
     features["utc_hour_cos"] = cos(angle)
     features["utc_weekday"] = str(timestamp.weekday()) if timestamp is not None else None
 
-    payload = _sensors(session.get("sensor_payload"))
+    payload = parse_sensor_payload(session.get("sensor_payload"))
+    if payload is not None:
+        payload = {name.strip().casefold(): stats for name, stats in payload.items() if name.strip()}
     readings_by_sensor = payload or {}
     features["sensor_count"] = len(payload) if payload is not None else nan
     for name in SENSORS:
@@ -105,7 +114,7 @@ def extract_session_features(
         readings = readings_by_sensor.get(name)
         for stat in SENSOR_STATS:
             value = readings.get(stat) if isinstance(readings, dict) else None
-            features[f"sensor_{name}_{stat}"] = _number(value)
+            features[f"sensor_{name}_{stat}"] = parse_number(value)
 
     permissions = _permissions(session.get("granted_permissions"))
     features["permission_count"] = len(permissions) if permissions is not None else nan
