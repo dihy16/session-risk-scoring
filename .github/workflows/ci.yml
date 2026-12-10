@@ -19,6 +19,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Check notebook publication policy
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          notebook = json.loads(Path('notebooks/eda.ipynb').read_text(encoding='utf-8'))
+          assert all(not cell.get('outputs') and cell.get('execution_count') is None
+                     for cell in notebook['cells'] if cell['cell_type'] == 'code'), 'Clear notebook outputs before publication'
+          assert 'widgets' not in notebook.get('metadata', {}), 'Remove saved widget state before publication'
+          assert not any(cell.get('attachments') for cell in notebook['cells']), 'Review notebook attachments before publication'
+          print('Notebook saved outputs are clear.')
+          PY
       - run: make setup PYTHON=python
       - run: .venv/bin/python -m pip install -r requirements-evaluation.txt
       - run: .venv/bin/python -m pip check

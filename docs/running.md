@@ -83,6 +83,12 @@ On Windows, substitute `.\.venv\Scripts\python.exe`. The default queue size is 2
 
 Metrics JSON contains aggregate stage durations, approximate latency percentiles, backpressure, cache activity, and inference-call counts. See [performance methodology](../reports/performance/benchmark.md) for timing definitions and histogram precision, and the [cache benchmark](../reports/cache/benchmark.md) for eviction tests. `make benchmark` runs the batch-size comparison and writes aggregate CSV/JSON under `reports/performance/optimized/`.
 
+## Notebook publication
+
+The EDA notebook is published with saved outputs and execution counts cleared because local exploration displays individual supplied records and account timelines. Its code remains available for local execution with the supplied CSVs; aggregate figures and results are published separately under `reports/`.
+
+Clear outputs before committing a locally executed notebook. CI checks that saved outputs, widget state, and attachments are absent. This policy checks the current notebook; it does not remove content from earlier Git commits.
+
 ## Retraining and reports
 
 Place `sessions_train.csv` in the repository root. Replay does not need this file. To inspect folds and refit the deployed configuration:
