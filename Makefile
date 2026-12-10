@@ -30,20 +30,20 @@ report:
 
 experiments:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
-	"$(VENV_PYTHON)" -m session_risk.experiments --input "$(TRAIN_INPUT)"
+	"$(VENV_PYTHON)" -m session_risk.analysis.experiments --input "$(TRAIN_INPUT)"
 
 sensor-analysis:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
-	"$(VENV_PYTHON)" -m session_risk.sensor_analysis --input "$(TRAIN_INPUT)"
+	"$(VENV_PYTHON)" -m session_risk.analysis.sensors --input "$(TRAIN_INPUT)"
 
 history-analysis:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
-	"$(VENV_PYTHON)" -m session_risk.history_analysis --input "$(TRAIN_INPUT)"
+	"$(VENV_PYTHON)" -m session_risk.analysis.history --input "$(TRAIN_INPUT)"
 
 telemetry-analysis:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
-	"$(VENV_PYTHON)" -m session_risk.history_analysis --input "$(TRAIN_INPUT)" --telemetry --output reports/telemetry
+	"$(VENV_PYTHON)" -m session_risk.analysis.history --input "$(TRAIN_INPUT)" --telemetry --output reports/telemetry
 
 string-ablation:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
-	"$(VENV_PYTHON)" -m session_risk.string_ablation --input "$(TRAIN_INPUT)"
+	"$(VENV_PYTHON)" -m session_risk.analysis.strings --input "$(TRAIN_INPUT)"

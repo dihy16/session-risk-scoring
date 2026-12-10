@@ -86,11 +86,13 @@ Each successful run closes both output files before reporting completion. A reru
 
 ### Latest verification results
 
-The latest Windows regression run on 2026-12-10 used revision `6db2f24`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **58 tests passed**, with no skips, and `pip check` reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, replay failure handling, and output acceptance checks.
+The latest Windows regression run on 2026-12-10 used the refactored working tree based on revision `bad472b`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **60 tests passed**, with no skips. The preceding dependency check reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, cached-prediction provenance, preservation of maintained Markdown, replay failure handling, and output acceptance checks.
 
 Full replay on the same revision processed **4,430 records**, producing **4,422 scores and eight rejections**. Output verification passed complete record accounting, unique session IDs, input order, finite scores in `[0, 1]`, matching dead-letter records and reasons, and agreement with saved-model batch predictions (`rtol=1e-7`, `atol=1e-10`). This confirms pipeline execution and output correctness; the unlabeled stream cannot establish model accuracy.
 
-The clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and an earlier revision with 15 tests. That run passed setup, all 15 tests, dependency checks, full replay, and output verification. The latest 58-test revision has not yet been verified in a fresh Linux environment, and automated CI remains pending.
+The analysis refactor was also checked by rerunning all 40 cross-validation fits across configuration selection, sensor ablation, telemetry history, and string-feature ablation, plus the score-history calculation. Numerical results matched the published summaries; maintained Markdown, published reports, and the deployed model artifact were preserved. Validation outputs were written separately under the local `outputs/` directory.
+
+The clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and an earlier revision with 15 tests. That run passed setup, all 15 tests, dependency checks, full replay, and output verification. The latest 60-test implementation has not yet been verified in a fresh Linux environment, and automated CI remains pending.
 
 ## Assumptions and decisions
 
@@ -191,13 +193,17 @@ The equivalent commands in Windows PowerShell use the interpreter under `Scripts
 
 The shared CSV loader validates IDs, duplicate sessions, and binary labels. The splitter reports the fold allocation counts. Training reports each fold's average precision, refits on all 15,368 labeled sessions, and saves `artifacts/session_risk.joblib`. It reloads a temporary artifact to verify matching probabilities before replacing the final model. Replay loads that pipeline once at startup and performs a scoring check before opening either output.
 
-Run `make report` to regenerate the evaluation report and figures. This installs the additional pinned dependencies in `requirements-evaluation.txt`, reruns validation, and refits the final model. Override the labeled input using `make report TRAIN_INPUT="../review-data/sessions_train.csv"`. The replay environment uses `requirements.txt`.
+Run `make report` to regenerate evaluation metrics and figures. This installs the additional pinned dependencies in `requirements-evaluation.txt`, reruns validation, and refits the final model. Override the labeled input using `make report TRAIN_INPUT="../review-data/sessions_train.csv"`. The replay environment uses `requirements.txt`.
 
 Run `make experiments` to repeat all controlled comparisons and configuration selection. The input override is `TRAIN_INPUT`, as for reporting. `artifacts/model_config.json` records the selected feature and class-weight settings. The training CLI uses the original baseline when `--config` is omitted. Experiment predictions remain local under `outputs/experiments/`, and published experiment folders contain summaries and figures.
+
+Markdown files under `reports/` contain maintained explanations of the recorded experiments. Analysis commands regenerate CSV/JSON evidence and figures, and preserve those documents. Review the interpretations manually when changing data or settings; rerunning an experiment does not update its written conclusions. The individual sensor, history, and string-analysis CLIs also accept `--local-dir` to redirect per-session predictions for isolated runs.
 
 ## Architecture
 
 Training and replay are separate CLI entry points connected by the saved model artifact. Training fits feature preprocessing and logistic regression together. Replay loads that fitted pipeline and reuses its transformations for inference.
+
+The package root contains data loading, feature extraction, splitting, training, replay, and verification. Offline experiments live under `session_risk.analysis`: `evaluation` supplies shared metrics, reference validation, and numerical exports; `experiments` compares model settings; `history` contains both causal history methods and their runner; `sensors` and `strings` handle their respective ablations. Existing Make targets invoke these modules. Replay uses the core package without importing plotting code.
 
 ### Offline training
 

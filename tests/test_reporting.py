@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from session_risk.reporting import save_evaluation_report
+from session_risk.analysis.evaluation import save_evaluation_results
 
 
 @unittest.skipUnless(find_spec("matplotlib"), "Install requirements-evaluation.txt to test report generation")
@@ -26,7 +26,7 @@ class ReportingTests(unittest.TestCase):
 
     def test_report_metrics_match_the_saved_predictions(self):
         settings = {"type": "LogisticRegression", "class_weight": "balanced", "include_major_version": False}
-        save_evaluation_report(self.sessions, self.labels, self.accounts, self.scores, self.folds, self.output,
+        save_evaluation_results(self.sessions, self.labels, self.accounts, self.scores, self.folds, self.output,
                                model_settings=settings)
         summary = json.loads((self.output / "metrics.json").read_text())
         self.assertEqual(summary["model"], settings)
@@ -77,12 +77,20 @@ class ReportingTests(unittest.TestCase):
         self.assertAlmostEqual(summary["pooled_held_out"]["log_loss"], loss)
         self.assertAlmostEqual(summary["mean_fold_average_precision"], 0.8)
         self.assertAlmostEqual(summary["fold_average_precision_sample_std"], math.sqrt(0.075))
-        self.assertIn("**0.8000**", (self.output / "evaluation.md").read_text())
+        self.assertFalse(list(self.output.rglob("*.md")))
         for name in ("precision_recall.png", "fold_average_precision.png"):
             self.assertTrue((self.output / "figures" / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_existing_markdown_is_preserved_when_results_are_refreshed(self):
+        self.output.mkdir()
+        document = self.output / "evaluation.md"
+        contents = "# Maintained evaluation\n\nConclusions reviewed by the author.\n"
+        document.write_text(contents, encoding="utf-8")
+        save_evaluation_results(self.sessions, self.labels, self.accounts, self.scores, self.folds, self.output)
+        self.assertEqual(document.read_text(encoding="utf-8"), contents)
 
     def test_rejects_accounts_spanning_training_and_validation(self):
         self.accounts[2] = self.accounts[0]
         with self.assertRaisesRegex(ValueError, "also appears in training"):
-            save_evaluation_report(self.sessions, self.labels, self.accounts, self.scores, self.folds, self.output)
+            save_evaluation_results(self.sessions, self.labels, self.accounts, self.scores, self.folds, self.output)
         self.assertFalse(self.output.exists())

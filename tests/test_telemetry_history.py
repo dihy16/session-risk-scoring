@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from session_risk.features import build_preprocessor
-from session_risk.telemetry_history import HISTORY_FEATURES, add_telemetry_history
+from session_risk.analysis.history import HISTORY_FEATURES, add_telemetry_history
 from session_risk.train import ModelConfig, build_model, collect_fold_predictions
 
 

@@ -3,7 +3,7 @@ from dataclasses import asdict
 
 import numpy as np
 
-from session_risk.experiments import combine_changes, comparison, experiment_configurations
+from session_risk.analysis.experiments import combine_changes, comparison, experiment_configurations
 from session_risk.features import build_preprocessor, extract_session_features
 from session_risk.train import ModelConfig, build_model, collect_fold_predictions, model_metadata
 

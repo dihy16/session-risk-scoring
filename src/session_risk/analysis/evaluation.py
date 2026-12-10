@@ -1,9 +1,12 @@
-"""Save metrics and figures from account-grouped held-out predictions."""
+"""Account-grouped metrics, cached reference validation, and numerical exports."""
 
 import csv
+import hashlib
 import json
 import platform
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
@@ -16,7 +19,10 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
-from session_risk.features import Session
+from session_risk.data import read_labeled_sessions
+from session_risk.features import RAW_FEATURE_FIELDS, Session
+from session_risk.split import iter_account_folds
+from session_risk.train import ModelConfig
 
 
 def _metrics(labels: np.ndarray, scores: np.ndarray) -> dict[str, float]:
@@ -28,7 +34,7 @@ def _metrics(labels: np.ndarray, scores: np.ndarray) -> dict[str, float]:
     }
 
 
-def save_evaluation_report(
+def save_evaluation_results(
     sessions: Sequence[Session],
     labels: Sequence[int],
     account_ids: Sequence[str],
@@ -50,9 +56,6 @@ def save_evaluation_report(
     if not np.isfinite(scores).all() or not ((0 <= scores) & (scores <= 1)).all() or (folds <= 0).any():
         raise ValueError("Every session requires a finite held-out probability and validation fold.")
     fold_metrics = []
-    positive_account_counts = np.unique(groups[target == 1], return_counts=True)[1]
-    largest_positive_accounts = min(6, len(positive_account_counts))
-    concentrated_positives = int(np.sort(positive_account_counts)[-largest_positive_accounts:].sum())
     for fold in sorted(set(folds.tolist())):
         held_out = folds == fold
         if set(groups[held_out]) & set(groups[~held_out]):
@@ -133,55 +136,91 @@ def save_evaluation_report(
         fig.savefig(figures / "fold_average_precision.png", dpi=180)
         plt.close(fig)
 
-    rows = "\n".join(
-        f"| {row['fold']} | {row['validation_sessions']:,} | {row['validation_accounts']} | "
-        f"{row['positive_sessions']} | {row['positive_rate']:.2%} | {row['average_precision']:.4f} | "
-        f"{row['roc_auc']:.4f} | {row['brier_score']:.4f} | {row['log_loss']:.4f} |"
-        for row in fold_metrics
-    )
-    report = f"""# Model evaluation
-
-L2-regularized logistic regression reached mean fold average precision of **{summary['mean_fold_average_precision']:.4f}** across {len(fold_metrics)} account-grouped folds. The sample standard deviation across folds was **{summary['fold_average_precision_sample_std']:.4f}**. This is a descriptive measure of fold variation, with folds sharing overlapping training data.
-
-## Method
-
-The labeled dataset has {len(target):,} sessions from {summary['accounts']} accounts, including {summary['positives']} positives ({target.mean():.2%}). Every session receives one held-out prediction from a model trained on other accounts. All preprocessing, including imputation, scaling, and categorical encoding, is fitted on that fold's training sessions. StratifiedGroupKFold uses five folds with shuffling disabled and preserves the observed class balance as closely as account boundaries permit.
-
-The metrics and figures use held-out predictions. The deployment artifact is fitted separately on all labeled sessions using the selected configuration. Replay labels are unavailable.
-
-The recorded model settings are shown below.
-
-```json
-{json.dumps(summary['model'], indent=2)}
-```
-
-## Results
-
-| Fold | Sessions | Accounts | Positives | Positive rate | AP | ROC AUC | Brier score | Log loss |
-|---|---|---|---|---|---|---|---|---|
-{rows}
-
-Average precision is the primary metric because suspicious sessions are rare and ranking them for review matters. Higher AP and ROC AUC indicate better ranking. Lower Brier score and log loss indicate better probability predictions. These diagnostic scores alone do not establish calibration.
-
-![Fold average precision](figures/fold_average_precision.png)
-
-## Precision and recall
-
-![Held-out precision and recall](figures/precision_recall.png)
-
-Pooled held-out AP is **{pooled_ap:.4f}**, calculated across all sessions' held-out scores. Mean fold AP gives each fold equal weight. Pooling combines scores from five separately fitted models, so it also depends on their score scales. The two summaries answer different aggregation questions. The prevalence line describes expected precision for random selection at the dataset's class balance.
-
-## Interpretation and limitations
-
-This evaluation targets new accounts from the same synthetic data distribution. The {largest_positive_accounts} accounts with the most positive sessions contribute {concentrated_positives} of the {summary['positives']} positives, making generalization to other suspicious accounts the largest uncertainty. In the supplied dataset, app major version is constant within an account and could capture account composition. Model choices informed by these folds should be interpreted as model-selection results. Future accounts would provide an independent evaluation.
-
-The report uses probability scores without choosing an alert threshold. A confusion matrix, precision at a chosen review budget, and calibration assessment need an operational decision rule and further validation. Fold dispersion also reflects different positive prevalences and account behaviors.
-
-## Reproduce and inspect
-
-Run `make experiments` to repeat the controlled comparisons and configuration selection. Run `make report` to regenerate the selected model's evaluation. Both commands accept `TRAIN_INPUT="../review-data/sessions_train.csv"` and require the supplied labeled CSV. They install the pinned evaluation dependencies and refit the final artifact.
-
-`fold_metrics.csv` stores the fold statistics, and `metrics.json` includes the summary, model settings, and runtime versions. Per-session held-out predictions are generated locally and excluded from publication. Experiment predictions are saved under the Git-ignored `outputs/experiments/` directory.
-"""
-    (output / "evaluation.md").write_text(report, encoding="utf-8")
     return summary
+
+
+def subgroup_masks(labels, accounts):
+    positive_accounts = Counter(account for label, account in zip(labels, accounts) if label == 1)
+    dominant = [account for account, _ in sorted(positive_accounts.items(), key=lambda pair: (-pair[1], pair[0]))[:6]]
+    membership = np.isin(accounts, dominant)
+    return {"all_accounts": np.ones(len(labels), dtype=bool),
+            "dominant_six": membership, "remaining_accounts": ~membership}
+
+
+def summarize_predictions(labels, scores, accounts, mask):
+    target, predicted = labels[mask], scores[mask]
+    size = len(target)
+    positives = int(target.sum())
+    return {
+        "sessions": size, "accounts": len(set(accounts[mask])), "positives": positives,
+        "positive_rate": float(target.mean()) if size else None,
+        "average_precision": float(average_precision_score(target, predicted)) if positives else None,
+        "roc_auc": float(roc_auc_score(target, predicted)) if 0 < positives < size else None,
+        "brier_score": float(brier_score_loss(target, predicted)) if size else None,
+        "log_loss": float(log_loss(target, predicted, labels=[0, 1])) if size else None,
+    }
+
+
+def load_reference(path, sessions, labels, accounts, expected_folds):
+    with path.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file, strict=True))
+    if len(rows) != len(labels):
+        raise ValueError("Reference prediction count differs from the training input. Run make experiments first.")
+    for index, (row, session) in enumerate(zip(rows, sessions)):
+        if (row["session_id"], row["account_id"], row["label"], row["validation_fold"]) != (
+            session["session_id"], accounts[index], str(labels[index]), str(expected_folds[index])
+        ):
+            raise ValueError("Reference predictions do not match the input and folds. Run make experiments first.")
+    scores = np.array([float(row["risk_score"]) for row in rows])
+    if not np.isfinite(scores).all() or not ((0 <= scores) & (scores <= 1)).all():
+        raise ValueError("Reference scores must be finite probabilities.")
+    return scores
+
+
+def write_csv(path, rows):
+    with path.open("w", encoding="utf-8", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+@dataclass
+class ReferenceEvaluation:
+    """Validated selected-model predictions and their source/fold identities."""
+
+    manifest: dict
+    config: ModelConfig
+    sessions: list[Session]
+    labels: np.ndarray
+    accounts: np.ndarray
+    splits: list[tuple[list[int], list[int]]]
+    folds: np.ndarray
+    scores: np.ndarray
+    prediction_path: Path
+
+
+def load_reference_analysis(
+    input_path: Path, *, manifest_path: Path = Path("reports/experiments/comparison.json"),
+    config_path: Path = Path("artifacts/model_config.json"),
+    prediction_dir: Path = Path("outputs/experiments"),
+) -> ReferenceEvaluation:
+    """Load cached OOF scores only when data, settings, identities and folds agree."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if hashlib.sha256(input_path.read_bytes()).hexdigest() != manifest["input_sha256"]:
+        raise ValueError("Input differs from the reference experiments. Run make experiments first.")
+    selected = manifest["selected"]
+    config = ModelConfig(**json.loads(config_path.read_text(encoding="utf-8")))
+    if config != ModelConfig(**manifest["configurations"][selected]):
+        raise ValueError("Selected configuration differs from the reference experiments.")
+    sessions = read_labeled_sessions(input_path, required_fields=RAW_FEATURE_FIELDS)
+    labels = np.array([int(row.pop("label")) for row in sessions])
+    accounts = np.array([row["account_id"] for row in sessions])
+    splits = list(iter_account_folds(labels, accounts))
+    if hashlib.sha256(json.dumps(splits).encode()).hexdigest() != manifest["fold_allocation_sha256"]:
+        raise ValueError("Fold allocations differ from the reference experiments. Run make experiments first.")
+    folds = np.zeros(len(labels), dtype=int)
+    for fold, (_, indices) in enumerate(splits, 1):
+        folds[indices] = fold
+    prediction_path = prediction_dir / selected / "oof_predictions.csv"
+    scores = load_reference(prediction_path, sessions, labels, accounts, folds)
+    return ReferenceEvaluation(manifest, config, sessions, labels, accounts, splits, folds, scores, prediction_path)

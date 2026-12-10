@@ -1,16 +1,64 @@
 import csv
+import hashlib
+import json
 import math
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from session_risk.sensor_analysis import load_reference, subgroup_masks, summarize_predictions
+from session_risk.analysis.evaluation import load_reference, load_reference_analysis, subgroup_masks, summarize_predictions
+from session_risk.features import RAW_FEATURE_FIELDS
+from session_risk.split import iter_account_folds
 from session_risk.train import ModelConfig, build_model
 
 
 class SensorSubgroupTests(unittest.TestCase):
+    def test_shared_reference_loader_checks_data_configuration_and_fold_provenance(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, manifest_path, config_path = (root / name for name in ("train.csv", "manifest.json", "config.json"))
+            labels = [0, 1] * 10
+            accounts = [f"a{index // 2}" for index in range(20)]
+            rows = [{**dict.fromkeys(RAW_FEATURE_FIELDS, ""), "session_id": f"s{index}",
+                     "account_id": account, "label": label} for index, (label, account) in enumerate(zip(labels, accounts))]
+            with source.open("w", newline="", encoding="utf-8") as file:
+                writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            splits = list(iter_account_folds(labels, accounts))
+            folds = np.zeros(20, dtype=int)
+            for fold, (_, indices) in enumerate(splits, 1):
+                folds[indices] = fold
+            config = asdict(ModelConfig(include_major_version=False))
+            manifest = {"selected": "selected", "configurations": {"selected": config},
+                        "input_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                        "fold_allocation_sha256": hashlib.sha256(json.dumps(splits).encode()).hexdigest()}
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+            predictions = root / "selected"
+            predictions.mkdir()
+            with (predictions / "oof_predictions.csv").open("w", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file)
+                writer.writerow(("session_id", "account_id", "label", "validation_fold", "risk_score"))
+                writer.writerows((f"s{i}", account, label, fold, 0.9 if label else 0.1)
+                                 for i, (account, label, fold) in enumerate(zip(accounts, labels, folds)))
+            arguments = dict(manifest_path=manifest_path, config_path=config_path, prediction_dir=root)
+            loaded = load_reference_analysis(source, **arguments)
+            np.testing.assert_array_equal(loaded.folds, folds)
+            self.assertEqual(loaded.config, ModelConfig(**config))
+            self.assertTrue(all("label" not in row for row in loaded.sessions))
+            for field in ("input_sha256", "fold_allocation_sha256"):
+                manifest_path.write_text(json.dumps(dict(manifest, **{field: "wrong"})), encoding="utf-8")
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    load_reference_analysis(source, **arguments)
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            config_path.write_text(json.dumps(dict(config, include_major_version=True)), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_reference_analysis(source, **arguments)
+
     def test_groups_are_disjoint_exhaustive_and_include_normal_sessions(self):
         labels, accounts = [], []
         for index in range(1, 9):

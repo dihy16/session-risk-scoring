@@ -9,9 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from session_risk.analysis.evaluation import save_evaluation_results
 from session_risk.data import read_labeled_sessions
 from session_risk.features import RAW_FEATURE_FIELDS
-from session_risk.reporting import save_evaluation_report
 from session_risk.split import iter_account_folds
 from session_risk.train import ModelConfig, collect_fold_predictions, fit_and_save, model_metadata
 
@@ -70,7 +70,7 @@ def run_experiments(input_path: Path, report_dir: Path, local_dir: Path, output_
         evaluation = collect_fold_predictions(sessions, labels, groups, config=configurations[name],
                                                split_indices=split_indices)
         evaluations[name] = evaluation
-        summaries[name] = save_evaluation_report(
+        summaries[name] = save_evaluation_results(
             sessions, labels, groups, evaluation.scores, evaluation.validation_folds,
             report_dir / "experiments" / name, model_settings=model_metadata(configurations[name]),
             prediction_dir=local_dir / name,
@@ -110,14 +110,13 @@ def run_experiments(input_path: Path, report_dir: Path, local_dir: Path, output_
 
     save_comparison_figures(comparisons, evaluations, labels, destination)
     selected_evaluation = evaluations[selected]
-    save_evaluation_report(
+    save_evaluation_results(
         sessions, labels, groups, selected_evaluation.scores, selected_evaluation.validation_folds, report_dir,
         model_settings=model_metadata(configurations[selected]), prediction_dir=local_dir / selected,
     )
     fit_and_save(sessions, labels, output_path, config=configurations[selected])
     config_path = output_path.with_name("model_config.json")
     config_path.write_text(json.dumps(asdict(configurations[selected]), indent=2) + "\n", encoding="utf-8")
-    write_comparison_report(selection, destination)
     print(f"Selected {selected}. Saved verified full-data model to {output_path} and configuration to {config_path}")
     return selection
 
@@ -153,66 +152,6 @@ def save_comparison_figures(comparisons, evaluations, labels, destination):
     ax.grid(alpha=0.2)
     fig.savefig(figures / "precision_recall_comparison.png", dpi=180)
     plt.close(fig)
-
-
-def write_comparison_report(selection, destination):
-    results = selection["comparisons"]
-    qualifying_changes = [name for name, row in results.items() if name != "combined" and row["qualifies"]]
-    combination_note = (
-        "Multiple changes qualified and were evaluated together in one combined configuration."
-        if "combined" in results else
-        f"{len(qualifying_changes)} individual change qualified, so the rule selected directly from the individual runs."
-    )
-    probability_differences = "\n\n".join(
-        f"For `{name}`, mean Brier score changed by "
-        f"{row['mean_brier_score'] - results['baseline']['mean_brier_score']:+.4f} and mean log loss by "
-        f"{row['mean_log_loss'] - results['baseline']['mean_log_loss']:+.4f} relative to the baseline."
-        for name, row in results.items() if name != "baseline"
-    )
-    rows = "\n".join(
-        f"| {name} | {row['mean_ap']:.4f} | {row['mean_ap_gain']:+.4f} | {row['improved_folds']} | "
-        f"{row['mean_brier_score']:.4f} | {row['mean_log_loss']:.4f} | {row['qualifies']} |"
-        for name, row in results.items()
-    )
-    fold_rows = "\n".join(
-        f"| {name} | " + " | ".join(f"{value:+.4f}" for value in row["fold_ap_deltas"]) + " |"
-        for name, row in results.items() if name != "baseline"
-    )
-    text = f"""# Controlled modeling experiments
-
-Selected configuration **{selection['selected']}** using a rule declared before the runs. A candidate qualifies when its mean fold AP improves by at least {MIN_AP_GAIN} and its AP improves on at least {MIN_IMPROVED_FOLDS} of five folds. Among qualifying candidates, choose the highest mean AP. Keep the baseline when all candidates fall below the rule. The rule is a practical selection tolerance.
-
-All configurations used exactly the same five account-grouped folds, labeled input, logistic regression settings, and validation proportions. The four initial alternatives each changed one choice. Multiple qualifying changes trigger one combined run to check their interaction. Total cross-validation fits were {selection['cv_fits']}.
-
-{combination_note}
-
-| Configuration | Mean AP | AP gain | Improved folds | Mean Brier | Mean log loss | Qualifies |
-|---|---|---|---|---|---|---|
-{rows}
-
-## Differences within each fold
-
-| Configuration | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Fold 5 |
-|---|---|---|---|---|---|
-{fold_rows}
-
-![Fold AP differences](figures/fold_ap_differences.png)
-
-![Precision and recall comparison](figures/precision_recall_comparison.png)
-
-## Interpretation
-
-Mean fold AP is the primary ranking metric. Brier score and log loss provide probability diagnostics. Balanced class weighting changes the training objective and can change probability estimates as well as rankings. Inspect its diagnostics alongside AP.
-
-{probability_differences}
-
-The same folds informed configuration selection and measured the displayed scores. Treat these as model-selection results. The folds have overlapping training data, and their differences provide descriptive evidence. Six accounts contain most positive sessions, so future suspicious accounts remain the largest uncertainty. An operational threshold and review budget remain open decisions.
-
-`comparison.json` records the selection rule, configurations, input hash, fold-allocation hash, and detailed differences. Per-configuration folders contain metrics and figures. Per-session predictions stay local under `outputs/experiments/`. The selected pipeline is fitted on all labeled sessions and saved together with `artifacts/model_config.json` for reproducible retraining.
-
-Run `make experiments` to repeat the comparisons. Use `TRAIN_INPUT` to override the labeled CSV location. The stream CSV supplies inference records and does not participate in configuration selection.
-"""
-    (destination / "evaluation.md").write_text(text, encoding="utf-8")
 
 
 def main():

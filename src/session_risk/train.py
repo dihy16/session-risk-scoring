@@ -110,11 +110,11 @@ def evaluate_folds(
 ) -> list[tuple[int, int, float]]:
     evaluation = collect_fold_predictions(sessions, labels, account_ids, config=config)
     if report_dir is not None:
-        from session_risk.reporting import save_evaluation_report
+        from session_risk.analysis.evaluation import save_evaluation_results
 
-        save_evaluation_report(sessions, labels, account_ids, evaluation.scores, evaluation.validation_folds,
+        save_evaluation_results(sessions, labels, account_ids, evaluation.scores, evaluation.validation_folds,
                                report_dir, model_settings=model_metadata(config))
-        print(f"Saved held-out evaluation reports to {report_dir}")
+        print(f"Saved held-out metrics and figures to {report_dir}")
     return evaluation.results
 
 
@@ -146,7 +146,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("artifacts/session_risk.joblib"),
                         help="Path for the trained pipeline (default: %(default)s)")
     parser.add_argument("--report-dir", type=Path,
-                        help="Also save held-out predictions, metrics, figures, and an evaluation report")
+                        help="Also save held-out predictions, metrics, and figures")
     parser.add_argument("--config", type=Path, help="JSON model configuration, otherwise use the original baseline")
     args = parser.parse_args()
 

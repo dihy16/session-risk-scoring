@@ -2,7 +2,7 @@ import unittest
 
 import numpy as np
 
-from session_risk.history import aggregate_history
+from session_risk.analysis.history import aggregate_history
 
 
 def session(identity, account, timestamp):
