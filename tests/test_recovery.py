@@ -48,14 +48,14 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.state_info(), (7, 1, list(range(2, 8))))
         self.assertFalse(any(thread.name == "session-risk-producer" for thread in active_threads()))
 
-    def crash_process(self, phase, line=3):
+    def crash_process(self, phase, line=3, capacity=1000):
         # os._exit bypasses finally/rollback/close so SQLite must recover a real process crash.
         script = r'''
 import os, sys
 from pathlib import Path
 from session_risk import recovery, replay
 source, model, scores, rejected, state = map(Path, sys.argv[1:6])
-phase, target = sys.argv[6], int(sys.argv[7])
+phase, target, capacity = sys.argv[6], int(sys.argv[7]), int(sys.argv[8])
 original_commit = recovery.ReplayState._commit
 def crash_commit(self):
     current = self.last_line
@@ -76,11 +76,12 @@ def crash_replace(source, destination):
         if len(rows) > 1 and temporary_rejected.exists() and temporary_rejected.read_text().strip():
             os._exit(91)
 recovery.os.replace = crash_replace
-replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=1, export_every=1)
+replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=1, export_every=1,
+                  max_cached_accounts=capacity)
 '''
         result = subprocess.run(
             [sys.executable, "-c", script, *map(str, (self.input, self.model, self.scores, self.rejected, self.state)),
-             phase, str(line)], capture_output=True, text=True, timeout=30,
+             phase, str(line), str(capacity)], capture_output=True, text=True, timeout=30,
             env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"),
         )
         self.assertEqual(result.returncode, 91, result.stdout + result.stderr)
@@ -159,6 +160,101 @@ replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=
             self.assertFalse(state.save(3, None, "bad row", reason="broken"))
             self.assertEqual(state.counts(), (1, 1))
             self.assertEqual(state.last_line, 3)
+
+    def eviction_stream(self):
+        self.input.write_text(make_stream(
+            {"account_id": "a", "event_ts": "2026-01-01T00:00:00Z", "handshake_ms": "10"},
+            {"account_id": "b", "event_ts": "2026-01-01T00:00:00Z", "handshake_ms": "20"},
+            {"account_id": "a", "event_ts": "2026-01-01T01:00:00Z", "handshake_ms": "30"},
+            {"account_id": "c", "event_ts": "2026-01-01T00:00:00Z", "handshake_ms": "40"},
+            {"account_id": "a", "event_ts": "2026-01-01T02:00:00Z", "sensor_payload": "broken"},
+            {"account_id": "b", "event_ts": "2025-12-31T23:00:00Z"},
+            {"account_id": "a", "event_ts": "2026-01-01T01:00:00Z", "handshake_ms": "70"},
+            {"account_id": "a", "event_ts": "2026-01-01T02:00:00Z", "sensor_consistency": ""},
+        ).getvalue(), encoding="utf-8", newline="")
+
+    def test_lru_predictions_rejections_and_history_match_unlimited(self):
+        self.eviction_stream()
+        reference = None
+        for capacity in (0, 3, 2, 1):
+            with self.subTest(capacity=capacity):
+                stats = self.run_replay(max_cached_accounts=capacity)
+                actual = self.scores.read_bytes(), self.rejected.read_bytes()
+                reference = actual if reference is None else reference
+                self.assertEqual(actual, reference)
+                self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+                self.assertEqual(stats.cache_hits + stats.cache_misses, 7)
+                self.assertLessEqual(stats.peak_cached_accounts, capacity or 3)
+                if capacity in (1, 2):
+                    self.assertGreater(stats.cache_evictions, 0)
+                with closing(sqlite3.connect(self.state)) as db:
+                    snapshots = {account: json.loads(snapshot) for account, snapshot in db.execute(
+                        "SELECT account_id,state_json FROM account_history")}
+                self.assertEqual({account: data["count"] + data["pending_count"] for account, data in snapshots.items()},
+                                 {"a": 4, "b": 1, "c": 1})
+                self.state.unlink()
+
+    def test_crash_after_eviction_restores_history_before_and_after_commit(self):
+        self.eviction_stream()
+        self.run_replay(max_cached_accounts=0)
+        reference = self.scores.read_bytes(), self.rejected.read_bytes()
+        self.state.unlink()
+        for phase in ("before_commit", "after_commit"):
+            with self.subTest(phase=phase):
+                self.crash_process(phase, line=4, capacity=1)  # Account a was evicted by b on line 3.
+                stats = self.run_replay(max_cached_accounts=1)
+                self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), reference)
+                self.assertEqual((stats.scored, stats.rejected, stats.peak_cached_accounts), (6, 2, 1))
+                self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+                self.state.unlink()
+
+    def test_failed_reload_transaction_does_not_advance_persisted_account(self):
+        self.eviction_stream()
+        original = ReplayState._commit
+        def fail_reloaded_account(state):
+            if state.last_line == 4:
+                raise sqlite3.OperationalError("reloaded account commit failed")
+            original(state)
+        with patch.object(ReplayState, "_commit", fail_reloaded_account), self.assertRaises(sqlite3.Error):
+            self.run_replay(max_cached_accounts=1)
+        with ReplayState(self.state, file_identity(self.input), file_identity(self.model)) as state:
+            self.assertEqual(state.last_line, 3)
+            account = state.history("a")
+            self.assertEqual(account["count"] + account["pending_count"], 1)
+        self.run_replay(max_cached_accounts=1)
+        self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+
+    def test_completed_resume_keeps_cache_empty_and_no_state_remains_unbounded(self):
+        self.eviction_stream()
+        self.run_replay(max_cached_accounts=0)
+        with patch.object(ReplayState, "history", side_effect=AssertionError("eager account load")):
+            stats = self.run_replay(max_cached_accounts=1)
+        self.assertEqual((stats.cache_hits, stats.cache_misses, stats.peak_cached_accounts), (0, 0, 0))
+        with patch.object(replay.LOGGER, "warning"):
+            stats = replay.run_replay(self.input, self.model, self.scores, self.rejected, max_cached_accounts=1)
+        self.assertEqual(stats.peak_cached_accounts, 3)
+        self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+
+    def test_cache_benchmark_exports_aggregate_parity_and_capacity_metrics(self):
+        from session_risk.analysis.cache import run_benchmark
+        self.eviction_stream()
+        output = self.root / "benchmark"
+        with patch.object(replay.LOGGER, "warning"), patch("builtins.print"):
+            summary = run_benchmark(self.input, self.model, output, capacities=(0, 2, 1))
+        self.assertEqual([row["max_cached_accounts"] for row in summary["rows"]], [0, 2, 1])
+        for row in summary["rows"]:
+            self.assertTrue(row["prediction_parity"])
+            self.assertLessEqual(row["peak_cached_accounts"], row["max_cached_accounts"] or 3)
+            self.assertEqual((row["scored"], row["rejected"]), (6, 2))
+            self.assertGreater(row["throughput_records_per_second"], 0)
+        self.assertTrue((output / "metrics.json").exists())
+        self.assertTrue((output / "metrics.csv").exists())
+        self.assertFalse(list(output.rglob("*.md")))
+
+    def test_invalid_cache_limit_is_rejected_before_creating_state(self):
+        with self.assertRaises(ValueError):
+            self.run_replay(max_cached_accounts=-1)
+        self.assertFalse(self.state.exists())
 
     def test_duplicate_queue_delivery_does_not_duplicate_results_or_counts(self):
         original = replay._produce

@@ -1,6 +1,6 @@
 """Shared causal account telemetry for batch training and ordered replay."""
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from copy import deepcopy
 from datetime import datetime, timedelta
 from math import isfinite, nan
@@ -26,6 +26,15 @@ def _empty_state():
             "pending_observed": dict.fromkeys(HISTORY_SOURCES, 0)}
 
 
+def validate_history_state(account, state):
+    """Validate a stored snapshot without retaining it in the cache."""
+    if not isinstance(account, str) or not isinstance(state, dict) or set(state) != set(_empty_state()) \
+            or state["version"] != HISTORY_VERSION or any(
+                type(state[name]) is not int or state[name] < 0 for name in ("count", "pending_count")
+            ):
+        raise ValueError("Invalid or incompatible account-history state.")
+
+
 class TelemetryHistory:
     """Prepare history without mutating it; apply only after scoring/storage succeeds.
 
@@ -33,26 +42,39 @@ class TelemetryHistory:
     They never contribute to one another's features, even across crash/restart.
     """
 
-    def __init__(self, accounts=None):
-        self.accounts = deepcopy(accounts or {})
-        required = set(_empty_state())
+    def __init__(self, accounts=None, *, max_cached_accounts=None, load_account=None):
+        if load_account is not None and not callable(load_account):
+            raise ValueError("Account-history loader must be callable.")
+        if max_cached_accounts is not None and (type(max_cached_accounts) is not int or max_cached_accounts < 1):
+            raise ValueError("Cache capacity must be a positive integer or None.")
+        if max_cached_accounts is not None and load_account is None:
+            raise ValueError("Eviction requires a persistent account-history loader.")
+        if max_cached_accounts is not None and len(accounts or {}) > max_cached_accounts:
+            raise ValueError("Initial histories exceed cache capacity; load them lazily instead.")
+        self.accounts = OrderedDict(deepcopy(accounts or {}))
+        self.max_cached_accounts = max_cached_accounts
+        self.load_account = load_account
+        self.cache_hits = 0
+        self.cache_misses = 0
+        self.cache_evictions = 0
+        self.peak_cached_accounts = len(self.accounts)
         for account, state in self.accounts.items():
-            if not isinstance(account, str) or not isinstance(state, dict) or set(state) != required \
-                    or state["version"] != HISTORY_VERSION or any(
-                        type(state[name]) is not int or state[name] < 0 for name in ("count", "pending_count")
-                    ):
-                raise ValueError("Invalid or incompatible account-history state.")
-
-    @property
-    def accepted_sessions(self):
-        return sum(state["count"] + state["pending_count"] for state in self.accounts.values())
+            validate_history_state(account, state)
 
     def prepare(self, session):
         account = (session.get("account_id") or "").strip()
         timestamp = parse_utc_timestamp(session.get("event_ts"))
         if not account or timestamp is None:
             raise ValueError("Telemetry history requires an account ID and timezone-aware timestamp.")
-        state = deepcopy(self.accounts.get(account, _empty_state()))
+        if account in self.accounts:
+            self.cache_hits += 1
+            stored = self.accounts[account]
+        else:
+            self.cache_misses += 1
+            stored = self.load_account(account) if self.load_account is not None else None
+            if stored is not None:
+                validate_history_state(account, stored)
+        state = deepcopy(stored) if stored is not None else _empty_state()
         pending = datetime.fromisoformat(state["pending_ts"]) if state["pending_ts"] else None
         if pending is not None and timestamp < pending:
             raise LateSessionError("event_ts precedes this account's last accepted session")
@@ -88,8 +110,15 @@ class TelemetryHistory:
         return row, (account, state)
 
     def apply(self, update):
+        """Update recency/cache only after the caller has persisted the candidate."""
         account, state = update
+        if account not in self.accounts and self.max_cached_accounts is not None \
+                and len(self.accounts) >= self.max_cached_accounts:
+            self.accounts.popitem(last=False)
+            self.cache_evictions += 1
         self.accounts[account] = state
+        self.accounts.move_to_end(account)
+        self.peak_cached_accounts = max(self.peak_cached_accounts, len(self.accounts))
 
 
 def add_telemetry_history(sessions):

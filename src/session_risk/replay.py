@@ -28,7 +28,9 @@ from session_risk.features import (
     parse_utc_timestamp,
 )
 from session_risk.recovery import ReplayState, export_temporary, file_identity
-from session_risk.telemetry import HISTORY_FEATURES, HISTORY_VERSION, LateSessionError, TelemetryHistory, uses_telemetry
+from session_risk.telemetry import (
+    HISTORY_FEATURES, HISTORY_VERSION, LateSessionError, TelemetryHistory, uses_telemetry, validate_history_state,
+)
 
 LOGGER = logging.getLogger(__name__)
 IDENTIFIERS = ("session_id", "account_id")
@@ -52,6 +54,10 @@ class ReplayStats:
     latency_sum: float = 0.0
     latency_max: float = 0.0
     resumed: int = 0
+    cache_hits: int = 0
+    cache_misses: int = 0
+    cache_evictions: int = 0
+    peak_cached_accounts: int = 0
 
     @property
     def processed(self) -> int:
@@ -60,11 +66,13 @@ class ReplayStats:
     def log(self, phase: str, elapsed: float) -> None:
         LOGGER.info(
             "%s processed=%d scored=%d rejected=%d throughput=%.1f rows/s "
-            "mean_latency=%.2f ms max_latency=%.2f ms peak_queue_depth=%d resumed=%d",
+            "mean_latency=%.2f ms max_latency=%.2f ms peak_queue_depth=%d resumed=%d "
+            "cache_hits=%d cache_misses=%d cache_evictions=%d peak_cached_accounts=%d",
             phase, self.processed, self.scored, self.rejected,
             (self.processed - self.resumed) / elapsed if elapsed else 0.0,
             1000 * self.latency_sum / (self.processed - self.resumed) if self.processed > self.resumed else 0.0,
             1000 * self.latency_max, self.peak_queue_depth, self.resumed,
+            self.cache_hits, self.cache_misses, self.cache_evictions, self.peak_cached_accounts,
         )
 
 
@@ -179,6 +187,7 @@ def run_replay(
     rate: float = 0,
     state_path: Path | None = None,
     export_every: int = 100,
+    max_cached_accounts: int = 1000,
 ) -> ReplayStats:
     """Score in order; optional SQLite state resumes and repairs exported outputs."""
     if queue_size < 1:
@@ -190,6 +199,8 @@ def run_replay(
         raise ValueError("Replay rate is too small for the system timer.")
     if export_every < 1:
         raise ValueError("Export interval must be at least 1.")
+    if type(max_cached_accounts) is not int or max_cached_accounts < 0:
+        raise ValueError("Maximum cached accounts must be a nonnegative integer (0 means unlimited).")
 
     files = [input_path, model_path, output_path, dead_letter_path]
     if state_path is not None:
@@ -217,9 +228,16 @@ def run_replay(
             stats.scored, stats.rejected = state.counts()
             stats.resumed = stats.processed
             if history is not None:
-                history = TelemetryHistory(state.histories())
-                if history.accepted_sessions != stats.scored:
+                accepted = 0
+                for account, snapshot in state.iter_histories():
+                    validate_history_state(account, snapshot)
+                    accepted += snapshot["count"] + snapshot["pending_count"]
+                    del snapshot
+                if accepted != stats.scored:
                     raise ValueError("Account-history state does not match committed scores.")
+                history = TelemetryHistory(load_account=state.history,
+                                           max_cached_accounts=max_cached_accounts or None)
+                LOGGER.info("SQLite-backed account cache capacity=%s", max_cached_accounts or "unlimited")
             start_line = state.last_line + 1
             # Physical-line framing permits scanning the prefix without parsing or scoring it.
             for _ in range(state.last_line - 1):
@@ -265,6 +283,9 @@ def run_replay(
                         enriched, update = history.prepare(session)
                     except LateSessionError as error:
                         reason = str(error)
+                    finally:
+                        stats.cache_hits = history.cache_hits
+                        stats.cache_misses = history.cache_misses
                 if reason is not None:
                     if state is not None:
                         if not state.save(item.line_number, session_id or None, item.raw, reason=reason):
@@ -287,6 +308,8 @@ def run_replay(
                         writer.writerow((session_id, score))
                     if history is not None:
                         history.apply(update)
+                        stats.cache_evictions = history.cache_evictions
+                        stats.peak_cached_accounts = history.peak_cached_accounts
                     stats.scored += 1
 
                 latency = monotonic() - item.read_at
@@ -328,12 +351,15 @@ def main() -> None:
     parser.add_argument("--no-state", action="store_true", help="Use legacy direct-file replay without crash recovery")
     parser.add_argument("--export-every", type=int, default=100,
                         help="Refresh durable-mode exports after this many new records (default: %(default)s)")
+    parser.add_argument("--max-cached-accounts", type=int, default=1000,
+                        help="Durable E3 account cache limit (default: 1000; 0 unlimited; ignored with --no-state)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         run_replay(args.input, args.model, args.output, args.dead_letter,
                    queue_size=args.queue_size, rate=args.rate,
-                   state_path=None if args.no_state else args.state, export_every=args.export_every)
+                   state_path=None if args.no_state else args.state, export_every=args.export_every,
+                   max_cached_accounts=args.max_cached_accounts)
     except (OSError, RuntimeError, ValueError, csv.Error, sqlite3.Error) as error:
         parser.exit(1, f"Replay failed: {error}\n")
     except KeyboardInterrupt:

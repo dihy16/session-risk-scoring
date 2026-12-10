@@ -1,0 +1,79 @@
+{
+  "input_sha256": "3174f7b50fad612fbb3a52da7bb48f5746154d9fd6e123631cda5b2e6f221483",
+  "model_sha256": "128eecac2b3adc859a0aa290817ee2900afcb1a5a908ec1e4434a62409585383",
+  "runtime": {
+    "python": "3.11.18",
+    "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.36",
+    "sqlite": "3.40.1",
+    "openblas_threads": "1",
+    "omp_threads": "1"
+  },
+  "method": "One sequential pass per capacity; fresh temporary SQLite states on local storage. Timing includes startup, recovery validation, scoring, commits and exports; excludes verification. Fixed-order measurements are descriptive, not a statistically controlled speed comparison.",
+  "rows": [
+    {
+      "max_cached_accounts": 0,
+      "scored": 4422,
+      "rejected": 8,
+      "prediction_parity": true,
+      "peak_cached_accounts": 40,
+      "cache_hits": 4382,
+      "cache_misses": 40,
+      "cache_evictions": 0,
+      "hit_rate": 0.9909543193125283,
+      "elapsed_seconds": 83.92427211500035,
+      "throughput_records_per_second": 52.78568271559899
+    },
+    {
+      "max_cached_accounts": 40,
+      "scored": 4422,
+      "rejected": 8,
+      "prediction_parity": true,
+      "peak_cached_accounts": 40,
+      "cache_hits": 4382,
+      "cache_misses": 40,
+      "cache_evictions": 0,
+      "hit_rate": 0.9909543193125283,
+      "elapsed_seconds": 82.5913063879998,
+      "throughput_records_per_second": 53.637606592498
+    },
+    {
+      "max_cached_accounts": 10,
+      "scored": 4422,
+      "rejected": 8,
+      "prediction_parity": true,
+      "peak_cached_accounts": 10,
+      "cache_hits": 2163,
+      "cache_misses": 2259,
+      "cache_evictions": 2249,
+      "hit_rate": 0.4891451831750339,
+      "elapsed_seconds": 106.95447078699999,
+      "throughput_records_per_second": 41.41949342933361
+    },
+    {
+      "max_cached_accounts": 5,
+      "scored": 4422,
+      "rejected": 8,
+      "prediction_parity": true,
+      "peak_cached_accounts": 5,
+      "cache_hits": 1442,
+      "cache_misses": 2980,
+      "cache_evictions": 2975,
+      "hit_rate": 0.32609678878335596,
+      "elapsed_seconds": 106.61522180500015,
+      "throughput_records_per_second": 41.55129000343399
+    },
+    {
+      "max_cached_accounts": 1,
+      "scored": 4422,
+      "rejected": 8,
+      "prediction_parity": true,
+      "peak_cached_accounts": 1,
+      "cache_hits": 385,
+      "cache_misses": 4037,
+      "cache_evictions": 4036,
+      "hit_rate": 0.08706467661691543,
+      "elapsed_seconds": 99.32187978099955,
+      "throughput_records_per_second": 44.60245828782095
+    }
+  ]
+}

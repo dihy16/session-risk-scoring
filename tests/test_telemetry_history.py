@@ -1,5 +1,6 @@
 import json
 import unittest
+from copy import deepcopy
 
 import numpy as np
 
@@ -15,6 +16,64 @@ def row(identity, time, account="a", handshake="10", retry="1", consistency="0.8
 
 
 class TelemetryHistoryTests(unittest.TestCase):
+    def test_lru_eviction_reloads_committed_history_with_identical_features(self):
+        source = [row("s0", "2026-01-01T00:00:00Z"),
+                  row("s1", "2026-01-01T00:00:00Z", account="b"),
+                  row("s2", "2026-01-01T01:00:00Z", handshake="30"),
+                  row("s3", "2026-01-01T00:00:00Z", account="c"),
+                  row("s4", "2026-01-01T01:00:00Z", account="b"),
+                  row("s5", "2026-01-01T01:00:00Z", handshake="70"),
+                  row("s6", "2026-01-01T02:00:00Z", handshake="90")]
+        expected = add_telemetry_history(source)
+        for capacity in (1, 2):
+            backing = {}
+            history = TelemetryHistory(max_cached_accounts=capacity, load_account=backing.get)
+            for index, session in enumerate(source):
+                actual, update = history.prepare(session)
+                np.testing.assert_allclose([actual[name] for name in HISTORY_FEATURES],
+                                           [expected[index][name] for name in HISTORY_FEATURES], equal_nan=True)
+                backing[update[0]] = deepcopy(update[1])  # Successful write-through commit.
+                history.apply(update)
+                self.assertLessEqual(len(history.accounts), capacity)
+                if capacity == 2 and index == 2:
+                    self.assertEqual(list(history.accounts), ["b", "a"])
+                if capacity == 2 and index == 3:
+                    self.assertEqual(list(history.accounts), ["a", "c"])
+            self.assertEqual(history.peak_cached_accounts, capacity)
+            self.assertGreater(history.cache_evictions, 0)
+            self.assertEqual(history.cache_hits + history.cache_misses, len(source))
+            self.assertEqual(set(backing), {"a", "b", "c"})
+
+    def test_lru_prepare_and_late_rejection_do_not_change_cache_or_backing(self):
+        backing = {}
+        history = TelemetryHistory(max_cached_accounts=1, load_account=backing.get)
+        for session in (row("a", "2026-01-01T01:00:00Z"), row("b", "2026-01-01T00:00:00Z", account="b")):
+            _, update = history.prepare(session)
+            backing[update[0]] = deepcopy(update[1])
+            history.apply(update)
+        before = deepcopy(backing)
+        self.assertEqual(list(history.accounts), ["b"])
+        with self.assertRaises(LateSessionError):
+            history.prepare(row("late", "2026-01-01T00:00:00Z"))
+        actual, update = history.prepare(row("next", "2026-01-01T02:00:00Z"))
+        self.assertEqual(actual["history_previous_sessions"], 1)
+        self.assertEqual(list(history.accounts), ["b"])
+        self.assertEqual(backing, before)  # A failed/uncommitted candidate has no side effects.
+        self.assertEqual(history.cache_evictions, 1)
+        backing[update[0]] = deepcopy(update[1])
+        history.apply(update)
+        self.assertEqual(list(history.accounts), ["a"])
+        self.assertEqual(history.cache_evictions, 2)
+
+    def test_bounded_cache_requires_persistence_and_valid_capacity(self):
+        with self.assertRaisesRegex(ValueError, "persistent"):
+            TelemetryHistory(max_cached_accounts=1)
+        for capacity in (0, -1, True, 1.5):
+            with self.subTest(capacity=capacity), self.assertRaises(ValueError):
+                TelemetryHistory(max_cached_accounts=capacity, load_account=lambda account: None)
+        with self.assertRaisesRegex(ValueError, "exceed"):
+            TelemetryHistory({"a": {}, "b": {}}, max_cached_accounts=1, load_account=lambda account: None)
+
     def test_incremental_history_matches_batch_across_serialization_and_ties(self):
         source = [row("s0", "2026-01-01T00:00:00Z"),
                   row("s1", "2026-01-01T01:00:00Z", handshake="30"),

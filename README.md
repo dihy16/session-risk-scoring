@@ -122,7 +122,9 @@ Each successful run closes both output files before reporting completion. With r
 
 ### Latest verification results
 
-The E3 implementation based on `8b89cce` passes **all 84 tests** on Windows (Python 3.11.16) and in the clean Debian bookworm container (Python 3.11.18), with optional evaluation dependencies and no skips. Checks include shared-engine parity, explicit-history input validation, late-event rejection, transactional history recovery, and history-count integrity. The earlier Docker/CI commit passed both hosted Ubuntu jobs; the workflow reruns the complete suite for subsequent pushes.
+The E3 implementation at `6385138` passed all 84 tests on Windows (Python 3.11.16) and in the clean Debian bookworm container (Python 3.11.18), with optional evaluation dependencies and no skips. Checks include shared-engine parity, explicit-history input validation, late-event rejection, transactional history recovery, and history-count integrity. Both hosted Ubuntu jobs passed for that revision; the workflow reruns the complete suite for subsequent pushes.
+
+The SQLite-backed LRU extension passes **all 93 tests** on Windows and in the Debian container, including reporting tests with the pinned evaluation dependencies and no skips. Additional checks cover LRU ordering, reloading evicted histories, rejected/uncommitted candidates, failed reload transactions, hard crashes before and after commit following eviction, prediction parity, cache bounds, and unchanged offline/direct-file behavior. The capacity benchmark publishes measured full-stream results under [reports/cache](reports/cache/benchmark.md).
 
 Full E3 replay on Windows and in Docker processed **4,430 records**, producing **4,422 scores and eight rejections**. Verification passed complete accounting, unique IDs, input order, finite probabilities, matching rejections, and agreement with chronologically constructed batch predictions (`rtol=1e-7`, `atol=1e-10`). This verifies execution and output correctness; the unlabeled stream cannot establish predictive accuracy.
 
@@ -130,7 +132,7 @@ Full-data E3 recovery verification forced a hard exit after 1,000 committed reco
 
 Before E3 promotion, the analysis refactor reproduced all 40 cross-validation fits across configuration selection, sensor ablation, telemetry history, and string-feature ablation, plus risk aggregation. E3 promotion then independently reproduced its five-fold results and refitted the deployment artifact. Per-session validation outputs remain local under `outputs/`.
 
-The earlier clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and a 15-test revision; the current clean-container check covers all 84 tests. Docker packaging checks exercised native PowerShell commands and WSL Make targets, including a path with spaces, an input outside the checkout, host output ownership, and missing-input failure. Hosted Ubuntu checks remain separate from these local results.
+The earlier clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and a 15-test revision; the current clean-container check covers all 93 tests. Docker packaging checks exercised native PowerShell commands and WSL Make targets, including a path with spaces, an input outside the checkout, host output ownership, and missing-input failure. Hosted Ubuntu checks remain separate from these local results.
 
 ## Assumptions and decisions
 
@@ -264,7 +266,7 @@ flowchart TD
     CSV[stream_sessions.csv] --> P[CSV producer thread]
     P --> Q[Bounded FIFO queue]
     Q --> V[Record validation]
-    V -->|Valid row| H[Prepare features from prior account telemetry]
+    V -->|Valid row| H[Prepare prior telemetry through bounded LRU cache]
     H --> C[Saved preprocessing and model inference]
     V -->|Malformed row| D[SQLite result, optional account state and checkpoint transaction]
     M[session_risk.joblib] -->|Load once at startup| C
@@ -273,7 +275,8 @@ flowchart TD
     E --> S[scores.csv]
     E --> R[rejected.jsonl]
     D -->|Resume next uncommitted line| P
-    D -->|Restore account history| H
+    D -->|Load individual history on cache miss| H
+    D -->|After commit, update cache| H
 ```
 
 The producer thread and consumer run in one Python process using the standard library's CSV reader, queue, and logging facilities. This keeps installation small and makes backpressure, ordering, and failure handling easy to exercise through a local replay. The model runs in the main thread, and the producer waits for capacity when the bounded FIFO queue fills. Scoring throughput is limited by one consumer.
@@ -286,19 +289,41 @@ The following macOS or Linux command caps ingestion at 50 records per second wit
 .venv/bin/python -m session_risk.replay --queue-size 1 --rate 50
 ```
 
-On Windows, use `.\.venv\Scripts\python.exe` as the interpreter. `--rate` caps ingestion in records per second and defaults to `0` for unthrottled replay. `--queue-size` defaults to `256`. The CLI also exposes `--input`, `--model`, `--output`, `--dead-letter`, `--state`, and `--export-every` for paths and export frequency. Run `python -m session_risk.replay --help` using the virtual environment's interpreter for all options.
+On Windows, use `.\.venv\Scripts\python.exe` as the interpreter. `--rate` caps ingestion in records per second and defaults to `0` for unthrottled replay. `--queue-size` defaults to `256`. The CLI also exposes `--input`, `--model`, `--output`, `--dead-letter`, `--state`, `--export-every`, and `--max-cached-accounts`. Run `python -m session_risk.replay --help` using the virtual environment's interpreter for all options.
 
-Progress logs every 1,000 processed records and at completion report total scored/rejected counts, resumed record count, throughput, latency, and peak queue depth. Throughput and latency describe newly processed records; durable-mode latency runs from reading a row through committing its result.
+Progress logs every 1,000 processed records and at completion report total scored/rejected counts, resumed record count, throughput, latency, peak queue depth, and account-cache hits, misses, evictions, and peak cached account count. Throughput and latency describe newly processed records; durable-mode latency runs from reading a row through committing its result. Cache counters describe this process only. A hit or miss is counted when history is requested, including a subsequently rejected late event; malformed rows rejected before history preparation do not access the cache.
+
+### SQLite-backed account cache
+
+Durable E3 replay keeps at most **1,000 accounts** in an LRU cache by default. SQLite remains the authoritative history store. On a cache miss, replay reads just that account's snapshot, or starts empty for a new account. Scoring prepares a candidate update; the result, history, and checkpoint commit together before the cache changes. Eviction needs no database write because the evicted history is already durable. Recency advances only after a successful accepted-session commit, so rejected records and failed transactions do not advance history or displace cached accounts.
+
+Set a smaller capacity or use `0` for unlimited caching:
+
+```sh
+.venv/bin/python -m session_risk.replay --max-cached-accounts 10
+```
+
+Restart begins with an empty cache. Startup still validates persisted histories one at a time and checks their accepted-session total against committed scores; it does not preload all accounts. The capacity can change when resuming the same database, without changing the model or recovery contract. Offline training and `--no-state` replay retain unlimited history because they have no backing store from which to recover evicted accounts. The cache limit is ignored in that mode.
+
+The limit bounds **cached account count, not total memory in bytes**. One busy account's 24-hour timestamp window can still grow, and preparing its next state temporarily copies that history. SQLite retains all account snapshots with no TTL. Batch training and verification also retain their existing memory behavior. Timestamp compaction, retention policy, and byte-level memory budgets remain follow-up work.
+
+The [capacity benchmark](reports/cache/benchmark.md) compares unlimited, 40, 10, 5, and one cached account against the supplied stream, with prediction parity, observed peaks, throughput, and hit rates. To reproduce aggregate results with the virtual environment's interpreter:
+
+```sh
+.venv/bin/python -m session_risk.analysis.cache --input stream_sessions.csv --output reports/cache --capacities 0 40 10 5 1
+```
+
+Each capacity uses a fresh temporary SQLite database on local storage. Verification and comparison against unlimited caching must pass before aggregate CSV/JSON reports are published. Per-session results and temporary databases are discarded; the maintained Markdown explanation is not generated by code.
 
 ### Crash recovery and exports
 
 The CLI defaults to SQLite state at `outputs/replay.sqlite3`. The database is bound to SHA-256 hashes of the full input and model artifact, plus a recovery-contract version. A mismatch stops replay before modifying exports. Filenames can change if the bytes are identical. Keep input and model files immutable during replay; their hashes are checked again before marking processing complete.
 
-The ordered consumer commits each score, updated account-history snapshot, and source-line checkpoint together. Rejections commit without advancing account history. A unique `(run_id, line_number)` key prevents duplicate stored results. Only a consecutive completed line advances the checkpoint; conflicting retries fail. Startup checks that restored history accounts for every committed score. SQLite uses a rollback journal and synchronous writes, with one replay owning the database exclusively until close. Use local storage supporting SQLite locking/synchronization and keep its journal after a crash. Recovery contract 2 is incompatible with earlier states. [SQLite atomic commits](https://www.sqlite.org/atomiccommit.html)
+The ordered consumer commits each score, updated account-history snapshot, and source-line checkpoint together. Rejections commit without advancing account history. A unique `(run_id, line_number)` key prevents duplicate stored results. Only a consecutive completed line advances the checkpoint; conflicting retries fail. Startup streams through stored histories to check that they account for every committed score. SQLite uses a rollback journal and synchronous writes, with one replay owning the database exclusively until close. Use local storage supporting SQLite locking/synchronization and keep its journal after a crash. Recovery contract 2 is incompatible with earlier states. [SQLite atomic commits](https://www.sqlite.org/atomiccommit.html)
 
 On restart, replay validates state identities and checkpoint consistency, scans past committed physical lines without parsing or scoring them, and resumes ingestion at the next line. Hashing and prefix scanning still read the file, so restart is not constant-time. Prefetched work that was not committed may be processed again. This provides **at-least-once processing with deduplicated durable results**, rather than a guarantee that inference executes only once.
 
-Only accepted sessions enter account history. Sessions earlier than that account's last accepted timestamp are rejected explicitly; globally interleaved accounts are allowed. Equal timestamps do not influence one another. Account state includes pending equal-timestamp observations, all-time finite-reading sums/counts, and timestamps needed for the 24-hour frequency window. It is restored from SQLite without replaying prior updates. Accounts currently have no TTL; state retention/expiry is a production follow-up.
+Only accepted sessions enter account history. Sessions earlier than that account's last accepted timestamp are rejected explicitly; globally interleaved accounts are allowed. Equal timestamps do not influence one another. Account state includes pending equal-timestamp observations, all-time finite-reading sums/counts, and timestamps needed for the 24-hour frequency window. Individual snapshots reload from SQLite on demand without replaying prior updates. Accounts currently have no TTL; state retention/expiry is a production follow-up.
 
 CSV and JSONL are derived snapshots. Both refresh at startup, after every 100 newly committed records by default, and at normal EOF. `--export-every 1` refreshes after each record. Exports are built in reserved sibling `.replay-tmp` files, flushed and synchronized, then individually replaced. A crash can leave snapshots behind the database or interrupt replacement between the two files. Restart rebuilds both from SQLite and overwrites incomplete temporary files. The pair is not atomically published together; use exports after successful replay/verification for a consistent completed result. Only one replay should write a given output pair, even when using different state files.
 

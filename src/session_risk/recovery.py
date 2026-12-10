@@ -96,9 +96,18 @@ class ReplayState:
     def _commit(self):
         self.connection.commit()
 
-    def histories(self) -> dict:
-        return {account: json.loads(snapshot) for account, snapshot in self.connection.execute(
-            "SELECT account_id,state_json FROM account_history WHERE run_id=?", (self.run_id,))}
+    def iter_histories(self):
+        """Stream snapshots for startup integrity checks, one account at a time."""
+        for account, snapshot in self.connection.execute(
+            "SELECT account_id,state_json FROM account_history WHERE run_id=?", (self.run_id,)
+        ):
+            yield account, json.loads(snapshot)
+
+    def history(self, account: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT state_json FROM account_history WHERE run_id=? AND account_id=?", (self.run_id, account)
+        ).fetchone()
+        return json.loads(row[0]) if row is not None else None
 
     def already_committed(self, line_number: int, raw: str) -> bool:
         if line_number > self.last_line:
