@@ -154,13 +154,15 @@ def _feature_names(transformer: FunctionTransformer, _input_features: object) ->
 
 def build_preprocessor(
     *, include_major_version: bool = False, include_sensor_details: bool = True,
-    add_missing_indicators: bool = False,
+    add_missing_indicators: bool = False, include_sensor_count: bool = True,
 ) -> Pipeline:
     """Build an unfitted transformer that learns fill values from its training rows."""
     categories = (*RAW_CATEGORIES, "utc_weekday")
     if include_major_version:
         categories += ("app_major_version",)
     numeric_features = NUMERIC_FEATURES if include_sensor_details else BASE_NUMERIC_FEATURES
+    if not include_sensor_count:
+        numeric_features = tuple(name for name in numeric_features if name != "sensor_count")
     presence_features = PRESENCE_FEATURES
     if not include_sensor_details:
         presence_features = tuple(f"permission_{name}_present" for name in PERMISSIONS)

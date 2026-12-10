@@ -1,0 +1,658 @@
+{
+  "selected_configuration": {
+    "include_major_version": false,
+    "include_sensor_details": true,
+    "add_missing_indicators": false,
+    "class_weight": null,
+    "include_sensor_count": true
+  },
+  "ablation_configuration": {
+    "include_major_version": false,
+    "include_sensor_details": true,
+    "add_missing_indicators": false,
+    "class_weight": null,
+    "include_sensor_count": false
+  },
+  "input_sha256": "2cb1b464d706010b75d61e134142b4140bd9797a2f221c13231a9257a070d853",
+  "additional_cv_fits": 5,
+  "sensor_count_rates": [
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 1,
+      "sessions": 30,
+      "positives": 7,
+      "positive_rate": 0.23333333333333334
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 2,
+      "sessions": 299,
+      "positives": 36,
+      "positive_rate": 0.12040133779264214
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 3,
+      "sessions": 1343,
+      "positives": 116,
+      "positive_rate": 0.08637379002233805
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 4,
+      "sessions": 3648,
+      "positives": 202,
+      "positive_rate": 0.05537280701754386
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 5,
+      "sessions": 4950,
+      "positives": 175,
+      "positive_rate": 0.03535353535353535
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 6,
+      "sessions": 3511,
+      "positives": 90,
+      "positive_rate": 0.02563372258615779
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 7,
+      "sessions": 1329,
+      "positives": 19,
+      "positive_rate": 0.014296463506395787
+    },
+    {
+      "subgroup": "all_accounts",
+      "sensor_count": 8,
+      "sessions": 258,
+      "positives": 1,
+      "positive_rate": 0.003875968992248062
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 1,
+      "sessions": 7,
+      "positives": 7,
+      "positive_rate": 1.0
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 2,
+      "sessions": 32,
+      "positives": 30,
+      "positive_rate": 0.9375
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 3,
+      "sessions": 113,
+      "positives": 105,
+      "positive_rate": 0.9292035398230089
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 4,
+      "sessions": 200,
+      "positives": 187,
+      "positive_rate": 0.935
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 5,
+      "sessions": 179,
+      "positives": 153,
+      "positive_rate": 0.8547486033519553
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 6,
+      "sessions": 99,
+      "positives": 83,
+      "positive_rate": 0.8383838383838383
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 7,
+      "sessions": 22,
+      "positives": 17,
+      "positive_rate": 0.7727272727272727
+    },
+    {
+      "subgroup": "dominant_six",
+      "sensor_count": 8,
+      "sessions": 2,
+      "positives": 1,
+      "positive_rate": 0.5
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 1,
+      "sessions": 23,
+      "positives": 0,
+      "positive_rate": 0.0
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 2,
+      "sessions": 267,
+      "positives": 6,
+      "positive_rate": 0.02247191011235955
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 3,
+      "sessions": 1230,
+      "positives": 11,
+      "positive_rate": 0.00894308943089431
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 4,
+      "sessions": 3448,
+      "positives": 15,
+      "positive_rate": 0.004350348027842227
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 5,
+      "sessions": 4771,
+      "positives": 22,
+      "positive_rate": 0.004611192622091804
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 6,
+      "sessions": 3412,
+      "positives": 7,
+      "positive_rate": 0.0020515826494724504
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 7,
+      "sessions": 1307,
+      "positives": 2,
+      "positive_rate": 0.001530221882172915
+    },
+    {
+      "subgroup": "remaining_accounts",
+      "sensor_count": 8,
+      "sessions": 256,
+      "positives": 0,
+      "positive_rate": 0.0
+    }
+  ],
+  "metrics": [
+    {
+      "configuration": "selected_model",
+      "subgroup": "all_accounts",
+      "fold": "pooled",
+      "sessions": 15368,
+      "accounts": 140,
+      "positives": 646,
+      "positive_rate": 0.0420353982300885,
+      "average_precision": 0.9094589878493303,
+      "roc_auc": 0.9867838533178162,
+      "brier_score": 0.009746847578690218,
+      "log_loss": 0.039217845723209466
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "all_accounts",
+      "fold": 1,
+      "sessions": 3151,
+      "accounts": 29,
+      "positives": 173,
+      "positive_rate": 0.054903205331640746,
+      "average_precision": 0.897751052812232,
+      "roc_auc": 0.9898290740963598,
+      "brier_score": 0.015469543068725151,
+      "log_loss": 0.05421253011520254
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "all_accounts",
+      "fold": 2,
+      "sessions": 3083,
+      "accounts": 28,
+      "positives": 134,
+      "positive_rate": 0.04346415828738242,
+      "average_precision": 0.9619406261476557,
+      "roc_auc": 0.9922842552243867,
+      "brier_score": 0.005020535950942412,
+      "log_loss": 0.0233508445254755
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "all_accounts",
+      "fold": 3,
+      "sessions": 3070,
+      "accounts": 28,
+      "positives": 117,
+      "positive_rate": 0.03811074918566775,
+      "average_precision": 0.8714707435527899,
+      "roc_auc": 0.9712938602203757,
+      "brier_score": 0.010656534218386804,
+      "log_loss": 0.0476603366260421
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "all_accounts",
+      "fold": 4,
+      "sessions": 3066,
+      "accounts": 28,
+      "positives": 101,
+      "positive_rate": 0.03294194390084801,
+      "average_precision": 0.8591634522130831,
+      "roc_auc": 0.9839947907100997,
+      "brier_score": 0.009373878493063656,
+      "log_loss": 0.040390273563133273
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "all_accounts",
+      "fold": 5,
+      "sessions": 2998,
+      "accounts": 27,
+      "positives": 121,
+      "positive_rate": 0.04036024016010674,
+      "average_precision": 0.9373190261577511,
+      "roc_auc": 0.9925886986271858,
+      "brier_score": 0.008042308049640503,
+      "log_loss": 0.029930521955544707
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "dominant_six",
+      "fold": "pooled",
+      "sessions": 654,
+      "accounts": 6,
+      "positives": 583,
+      "positive_rate": 0.8914373088685015,
+      "average_precision": 0.9892132240959302,
+      "roc_auc": 0.9260502983596262,
+      "brier_score": 0.08978269468196347,
+      "log_loss": 0.2980533790508458
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "dominant_six",
+      "fold": 1,
+      "sessions": 180,
+      "accounts": 2,
+      "positives": 157,
+      "positive_rate": 0.8722222222222222,
+      "average_precision": 0.9829141311509723,
+      "roc_auc": 0.8989199667682082,
+      "brier_score": 0.11950458396286806,
+      "log_loss": 0.3873020101724429
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "dominant_six",
+      "fold": 2,
+      "sessions": 140,
+      "accounts": 1,
+      "positives": 126,
+      "positive_rate": 0.9,
+      "average_precision": 0.9959403662137729,
+      "roc_auc": 0.9654195011337868,
+      "brier_score": 0.04962378586485091,
+      "log_loss": 0.16048457747840408
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "dominant_six",
+      "fold": 3,
+      "sessions": 111,
+      "accounts": 1,
+      "positives": 102,
+      "positive_rate": 0.918918918918919,
+      "average_precision": 0.9852726972048931,
+      "roc_auc": 0.89760348583878,
+      "brier_score": 0.093329145993937,
+      "log_loss": 0.30977309665563674
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "dominant_six",
+      "fold": 4,
+      "sessions": 95,
+      "accounts": 1,
+      "positives": 86,
+      "positive_rate": 0.9052631578947369,
+      "average_precision": 0.9925771273197525,
+      "roc_auc": 0.9289405684754521,
+      "brier_score": 0.09735546086045373,
+      "log_loss": 0.3607107634271927
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "dominant_six",
+      "fold": 5,
+      "sessions": 128,
+      "accounts": 1,
+      "positives": 112,
+      "positive_rate": 0.875,
+      "average_precision": 0.9899609828319624,
+      "roc_auc": 0.9430803571428571,
+      "brier_score": 0.08321424375420797,
+      "log_loss": 0.2663466481787332
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "remaining_accounts",
+      "fold": "pooled",
+      "sessions": 14714,
+      "accounts": 134,
+      "positives": 63,
+      "positive_rate": 0.004281636536631779,
+      "average_precision": 0.12371857528648816,
+      "roc_auc": 0.8940004095283598,
+      "brier_score": 0.0061894570658765245,
+      "log_loss": 0.027713262415048928
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "remaining_accounts",
+      "fold": 1,
+      "sessions": 2971,
+      "accounts": 27,
+      "positives": 16,
+      "positive_rate": 0.005385392123864019,
+      "average_precision": 0.061531599278143896,
+      "roc_auc": 0.942766497461929,
+      "brier_score": 0.009166511308056782,
+      "log_loss": 0.03403208366272752
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "remaining_accounts",
+      "fold": 2,
+      "sessions": 2943,
+      "accounts": 27,
+      "positives": 8,
+      "positive_rate": 0.0027183146449201497,
+      "average_precision": 0.2678803845772067,
+      "roc_auc": 0.8791311754684838,
+      "brier_score": 0.002898736770532222,
+      "log_loss": 0.016827323420001494
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "remaining_accounts",
+      "fold": 3,
+      "sessions": 2959,
+      "accounts": 27,
+      "positives": 15,
+      "positive_rate": 0.005069280162216965,
+      "average_precision": 0.2228892572955998,
+      "roc_auc": 0.7979393115942028,
+      "brier_score": 0.00755526355022659,
+      "log_loss": 0.03782778631739559
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "remaining_accounts",
+      "fold": 4,
+      "sessions": 2971,
+      "accounts": 27,
+      "positives": 15,
+      "positive_rate": 0.005048805116122518,
+      "average_precision": 0.08347682124987586,
+      "roc_auc": 0.927807848443843,
+      "brier_score": 0.0065606000262504426,
+      "log_loss": 0.030147780618977882
+    },
+    {
+      "configuration": "selected_model",
+      "subgroup": "remaining_accounts",
+      "fold": 5,
+      "sessions": 2870,
+      "accounts": 26,
+      "positives": 9,
+      "positive_rate": 0.0031358885017421603,
+      "average_precision": 0.09581955089966421,
+      "roc_auc": 0.92131733271195,
+      "brier_score": 0.004689692101840979,
+      "log_loss": 0.01938652747590424
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "all_accounts",
+      "fold": "pooled",
+      "sessions": 15368,
+      "accounts": 140,
+      "positives": 646,
+      "positive_rate": 0.0420353982300885,
+      "average_precision": 0.9094932618706802,
+      "roc_auc": 0.9868403177485897,
+      "brier_score": 0.00974560015424467,
+      "log_loss": 0.039182179428217584
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "all_accounts",
+      "fold": 1,
+      "sessions": 3151,
+      "accounts": 29,
+      "positives": 173,
+      "positive_rate": 0.054903205331640746,
+      "average_precision": 0.8981413668151971,
+      "roc_auc": 0.9898348971455413,
+      "brier_score": 0.015419723888190174,
+      "log_loss": 0.05405600574618573
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "all_accounts",
+      "fold": 2,
+      "sessions": 3083,
+      "accounts": 28,
+      "positives": 134,
+      "positive_rate": 0.04346415828738242,
+      "average_precision": 0.9621366930750832,
+      "roc_auc": 0.9923070304631472,
+      "brier_score": 0.005034170477558486,
+      "log_loss": 0.02334531906620857
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "all_accounts",
+      "fold": 3,
+      "sessions": 3070,
+      "accounts": 28,
+      "positives": 117,
+      "positive_rate": 0.03811074918566775,
+      "average_precision": 0.8709201829537461,
+      "roc_auc": 0.9713980567350023,
+      "brier_score": 0.010688098068814976,
+      "log_loss": 0.04773153217769116
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "all_accounts",
+      "fold": 4,
+      "sessions": 3066,
+      "accounts": 28,
+      "positives": 101,
+      "positive_rate": 0.03294194390084801,
+      "average_precision": 0.8591200022148769,
+      "roc_auc": 0.9842318801863323,
+      "brier_score": 0.009376327671217401,
+      "log_loss": 0.04035191545046851
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "all_accounts",
+      "fold": 5,
+      "sessions": 2998,
+      "accounts": 27,
+      "positives": 121,
+      "positive_rate": 0.04036024016010674,
+      "average_precision": 0.9384251754035743,
+      "roc_auc": 0.9926691313552628,
+      "brier_score": 0.008039427586797031,
+      "log_loss": 0.029884210843511436
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "dominant_six",
+      "fold": "pooled",
+      "sessions": 654,
+      "accounts": 6,
+      "positives": 583,
+      "positive_rate": 0.8914373088685015,
+      "average_precision": 0.9891278018814611,
+      "roc_auc": 0.925470490179499,
+      "brier_score": 0.090167780411624,
+      "log_loss": 0.29923595510676565
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "dominant_six",
+      "fold": 1,
+      "sessions": 180,
+      "accounts": 2,
+      "positives": 157,
+      "positive_rate": 0.8722222222222222,
+      "average_precision": 0.9827520482084755,
+      "roc_auc": 0.8980891719745222,
+      "brier_score": 0.11953228644178224,
+      "log_loss": 0.3862652858890086
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "dominant_six",
+      "fold": 2,
+      "sessions": 140,
+      "accounts": 1,
+      "positives": 126,
+      "positive_rate": 0.9,
+      "average_precision": 0.9958888648955732,
+      "roc_auc": 0.9648526077097506,
+      "brier_score": 0.05039200112900724,
+      "log_loss": 0.16286565216098237
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "dominant_six",
+      "fold": 3,
+      "sessions": 111,
+      "accounts": 1,
+      "positives": 102,
+      "positive_rate": 0.918918918918919,
+      "average_precision": 0.9853747985157422,
+      "roc_auc": 0.8986928104575164,
+      "brier_score": 0.0941699033037453,
+      "log_loss": 0.31272860104490513
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "dominant_six",
+      "fold": 4,
+      "sessions": 95,
+      "accounts": 1,
+      "positives": 86,
+      "positive_rate": 0.9052631578947369,
+      "average_precision": 0.9922607070447467,
+      "roc_auc": 0.9263565891472867,
+      "brier_score": 0.09838647418912384,
+      "log_loss": 0.36595561864041365
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "dominant_six",
+      "fold": 5,
+      "sessions": 128,
+      "accounts": 1,
+      "positives": 112,
+      "positive_rate": 0.875,
+      "average_precision": 0.9899609828319624,
+      "roc_auc": 0.9430803571428571,
+      "brier_score": 0.0828082996635765,
+      "log_loss": 0.26478682336282705
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "remaining_accounts",
+      "fold": "pooled",
+      "sessions": 14714,
+      "accounts": 134,
+      "positives": 63,
+      "positive_rate": 0.004281636536631779,
+      "average_precision": 0.12195823406327111,
+      "roc_auc": 0.894635286826946,
+      "brier_score": 0.006171038112085767,
+      "log_loss": 0.02762344833580421
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "remaining_accounts",
+      "fold": 1,
+      "sessions": 2971,
+      "accounts": 27,
+      "positives": 16,
+      "positive_rate": 0.005385392123864019,
+      "average_precision": 0.06083112811834493,
+      "roc_auc": 0.9422165820642978,
+      "brier_score": 0.009111995426511758,
+      "log_loss": 0.03392888678768418
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "remaining_accounts",
+      "fold": 2,
+      "sessions": 2943,
+      "accounts": 27,
+      "positives": 8,
+      "positive_rate": 0.0027183146449201497,
+      "average_precision": 0.26814767301891007,
+      "roc_auc": 0.8795996592844975,
+      "brier_score": 0.002876475509429765,
+      "log_loss": 0.016708266183684505
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "remaining_accounts",
+      "fold": 3,
+      "sessions": 2959,
+      "accounts": 27,
+      "positives": 15,
+      "positive_rate": 0.005069280162216965,
+      "average_precision": 0.22282490388989964,
+      "roc_auc": 0.7990715579710144,
+      "brier_score": 0.007556472390857129,
+      "log_loss": 0.03779078373421
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "remaining_accounts",
+      "fold": 4,
+      "sessions": 2971,
+      "accounts": 27,
+      "positives": 15,
+      "positive_rate": 0.005048805116122518,
+      "average_precision": 0.07885081975191525,
+      "roc_auc": 0.9295444294091114,
+      "brier_score": 0.006530160078083402,
+      "log_loss": 0.029940487714674228
+    },
+    {
+      "configuration": "without_sensor_count",
+      "subgroup": "remaining_accounts",
+      "fold": 5,
+      "sessions": 2870,
+      "accounts": 26,
+      "positives": 9,
+      "positive_rate": 0.0031358885017421603,
+      "average_precision": 0.09643364047189318,
+      "roc_auc": 0.9218222066876383,
+      "brier_score": 0.004704787995916274,
+      "log_loss": 0.019407718020350316
+    }
+  ]
+}

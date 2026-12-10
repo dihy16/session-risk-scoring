@@ -28,9 +28,10 @@ class ModelConfig:
     include_sensor_details: bool = True
     add_missing_indicators: bool = False
     class_weight: str | None = None
+    include_sensor_count: bool = True
 
     def __post_init__(self):
-        for name in ("include_major_version", "include_sensor_details", "add_missing_indicators"):
+        for name in ("include_major_version", "include_sensor_details", "add_missing_indicators", "include_sensor_count"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a boolean.")
         if self.class_weight not in (None, "balanced"):
@@ -51,6 +52,7 @@ def build_model(config: ModelConfig = ModelConfig()) -> Pipeline:
             include_major_version=config.include_major_version,
             include_sensor_details=config.include_sensor_details,
             add_missing_indicators=config.add_missing_indicators,
+            include_sensor_count=config.include_sensor_count,
         )),
         ("classifier", LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000,
                                           class_weight=config.class_weight)),

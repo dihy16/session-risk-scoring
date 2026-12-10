@@ -149,6 +149,14 @@ The [evaluation report](reports/evaluation.md) includes precision–recall curve
 
 The original baseline provided an estimate for unseen accounts from the same synthetic distribution. The selected configuration's 0.9055 AP was measured on the folds also used to choose it, so it is a model-selection result. Performance on the unlabeled replay set awaits the reviewers' labels. The part I am least confident about is generalization across suspicious accounts. Six accounts contribute 583 of the 646 positives, so the result may depend on the account behaviors represented in validation. Score calibration and an operational alert threshold would also require validation.
 
+The [sensor subgroup analysis](reports/subgroups/sensor_analysis.md) separates the dominant six accounts from the remaining 134. On the remaining accounts, the selected model has pooled AP of 0.1237 at 0.43% positive prevalence. The one-sensor positive examples all belong to the dominant accounts, although the broader sensor-count relationship persists outside them. Removing the explicit count while retaining per-sensor flags and statistics changes remaining-account pooled AP to 0.1220. This measures the count's added value within the existing representation. The EDA notebook includes the subgroup rate plots and sample sizes.
+
+Run `make sensor-analysis` after `make experiments` to reproduce this diagnostic. It checks the reference predictions against input identity and fold assignments, fits five count-ablation models, and saves aggregate reports under `reports/subgroups/`. Per-session predictions stay local under `outputs/sensor_analysis/`.
+
+The [account history experiment](reports/history/history_analysis.md) tests fixed 30% blends of the current score with the account's previous mean or exponentially weighted score. History uses strictly earlier timestamps and saved account-disjoint predictions. Mean history raises overall pooled AP from 0.9095 to 0.9272, but lowers remaining-account AP from 0.1237 to 0.1033; exponential history lowers it to 0.0903. Both variants reduce remaining-account AP in all five folds. The deployed pipeline retains stateless scoring because the aggregate improvement comes with worse detection ranking for isolated suspicious sessions. These are exploratory results from the existing evaluation folds.
+
+Run `make history-analysis` after `make experiments` to reproduce the comparison. Aggregate metrics, first-five-session and cold-start results, and a fold figure are saved under `reports/history/`. Per-session outputs remain local under `outputs/history_analysis/`. Raw telemetry history features, account-level alerts, and stateful replay remain future experiments.
+
 ### Retraining
 
 Place `sessions_train.csv` in the repository root. Use these commands on macOS or Linux to inspect the folds and retrain.
