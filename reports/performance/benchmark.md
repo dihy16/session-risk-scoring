@@ -19,6 +19,46 @@ Full exports visited 103,430 stored result rows over the fresh run, although the
 
 The baseline's approximate read-to-result p50/p95/p99 were 9,975.8 / 11,082.9 / 11,082.9 ms. These include queueing under an unthrottled producer with a 256-record queue. They describe a saturated replay, not latency under a paced production arrival rate. Percentiles are histogram upper estimates; equal p95/p99 values can result from bucket rounding and clamping to the observed maximum.
 
+## Incremental exports and micro-batching
+
+The optimized implementation (`217babc`) passed all 20 full-stream trials: five excluded warmups and 15 measured runs. Every configuration produced 4,422 scores and eight rejections, with complete ordered accounting and prediction parity. The deployed E3 artifact and feature semantics are preserved.
+
+| Batch size | Median seconds | Median records/s | Observed records/s range | Model calls | Export row visits |
+|---|---|---|---|---|---|
+| 1 | 124.47 | 35.6 | 27.2–36.9 | 4,422 | 4,430 |
+| 8 | 62.60 | 70.8 | 66.2–101.1 | 554 | 4,430 |
+| 16 | 46.01 | 96.3 | 86.2–114.5 | 277 | 4,430 |
+| 32 | 41.38 | 107.1 | 77.0–146.8 | 139 | 4,430 |
+| 64 | 33.04 | 134.1 | 107.0–135.3 | 70 | 4,430 |
+
+Approximate latency percentiles below are the median of each run's percentile estimate, not percentiles pooled across runs. The queue is saturated; these include waiting behind earlier records.
+
+| Batch size | p50 ms | p95 ms | p99 ms |
+|---|---|---|---|
+| 1 | 9,788 | 9,788 | 9,788 |
+| 8 | 4,194 | 4,685 | 4,685 |
+| 16 | 2,966 | 3,912 | 3,912 |
+| 32 | 2,966 | 2,966 | 2,966 |
+| 64 | 2,097 | 2,966 | 2,966 |
+
+Within the shuffled optimized trials, the ratio of median throughput for batch 64 versus batch 1 is **3.77×**. Median model-call time falls from 76.99 to 0.90 seconds. At batch 64, persistence takes 30.86 of 33.04 seconds; transaction boundaries and fsync durability were not relaxed. Larger batches substantially reduce pipeline overhead, while storage becomes the main constraint.
+
+Shared-host variability is substantial and the ranges for larger batches overlap. Batch 64 has the highest median here, but these trials do not establish a universal optimum. For bulk replay, `make replay BATCH_SIZE=64` exercises that configuration; rerun on the intended storage and workload. The default remains 1 to avoid intentional collection delay at low arrival rates. All sizes use the same maximum 10 ms collection wait, with EOF/error flushing of partial batches.
+
+Single-row runtime also changes between the earlier baseline and optimized phase. Preprocessing and persistence changed by much more than the export stage alone, so the entire cross-phase elapsed-time difference must not be attributed to export optimization. The direct structural result is the reduction from 103,430 to 4,430 export row visits; export stage medians fall from 2.06 to 0.45 seconds across these phases.
+
+Raw aggregate evidence is in [baseline metrics](baseline/metrics.json), [baseline summary](baseline/summary.csv), [optimized metrics](optimized/metrics.json), and [optimized summary](optimized/summary.csv). The optimized JSON records effective cgroup CPU/memory limits and confirms one thread in each loaded BLAS/OpenMP pool.
+
+## Correctness and trade-offs
+
+All 104 tests pass in Linux Docker with pinned evaluation dependencies. Windows passes the 103-test suite plus the final added benchmark and strengthened queue/deduplication checks. Tests cover causal history, equal timestamps, interleaved/evicted accounts, late and malformed records, inference failure before any batch commit, transaction failure after a committed prefix, real process crashes before/after commit and during append, restart repair, deduplication, and deadline/EOF flushing.
+
+Startup rebuilds exports once, then incremental mode appends only committed suffixes. It advances an in-memory watermark only after both files sync. EOF skips an already published suffix. Interrupted appends are repaired from SQLite on restart; live exports are not atomic snapshots or guaranteed downstream delivery. The full-rebuild comparison mode remains available as `--export-mode full`.
+
+Batch preparation stages earlier valid raw telemetry without changing the committed cache. Inference runs jointly, then each result/history/checkpoint commits in source order before its LRU update. A failed inference discards the uncommitted batch; a storage failure preserves only the committed prefix. Changing batch size on resume preserves the scoring contract. The extra buffer and candidate snapshots scale with configured batch size; account timestamp-window memory still has no byte bound.
+
+Further throughput work should start with storage profiling and an explicit decision about transaction batching/durability. Increasing inference batch size alone cannot remove the current per-record persistence cost.
+
 ## Measurement conditions
 
 Both phases use the digest-pinned Debian bookworm image, Python 3.11.18, SQLite 3.40.1, and the pinned runtime dependencies. Each container is limited to two CPUs and 2 GiB RAM; OpenBLAS and OpenMP each use one thread. No test or image-build workloads overlap timed trials. The host is shared, so container quotas do not eliminate host scheduling or disk variability.
@@ -38,7 +78,7 @@ With the supplied stream in the repository root:
 ```sh
 make docker-build
 mkdir -p reports/performance
-docker run --rm --cpus 2 --memory 2g \
+docker run --rm --cpus 2 --memory 2g --user "$(id -u):$(id -g)" \
   --env OPENBLAS_NUM_THREADS=1 --env OMP_NUM_THREADS=1 \
   --mount "type=bind,source=$PWD/stream_sessions.csv,target=/data/stream.csv,readonly" \
   --mount "type=bind,source=$PWD/reports/performance,target=/app/reports/performance" \

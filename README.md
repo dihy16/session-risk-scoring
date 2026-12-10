@@ -124,7 +124,9 @@ Each successful run closes both output files before reporting completion. With r
 
 The E3 implementation at `6385138` passed all 84 tests on Windows (Python 3.11.16) and in the clean Debian bookworm container (Python 3.11.18), with optional evaluation dependencies and no skips. Checks include shared-engine parity, explicit-history input validation, late-event rejection, transactional history recovery, and history-count integrity. Both hosted Ubuntu jobs passed for that revision; the workflow reruns the complete suite for subsequent pushes.
 
-The SQLite-backed LRU extension passes **all 93 tests** on Windows and in the Debian container, including reporting tests with the pinned evaluation dependencies and no skips. Additional checks cover LRU ordering, reloading evicted histories, rejected/uncommitted candidates, failed reload transactions, hard crashes before and after commit following eviction, prediction parity, cache bounds, and unchanged offline/direct-file behavior. The capacity benchmark publishes measured full-stream results under [reports/cache](reports/cache/benchmark.md).
+The SQLite-backed LRU extension at `192acaa` passed all 93 tests on Windows and in the Debian container, including reporting tests with the pinned evaluation dependencies and no skips. Additional checks cover LRU ordering, reloading evicted histories, rejected/uncommitted candidates, failed reload transactions, hard crashes before and after commit following eviction, prediction parity, cache bounds, and unchanged offline/direct-file behavior. The capacity benchmark publishes measured full-stream results under [reports/cache](reports/cache/benchmark.md).
+
+The performance extension passes **all 104 tests** in Linux Docker with pinned evaluation dependencies and no skips. Windows passed the 103-test suite plus the final added benchmark and strengthened queue/deduplication checks. Full-stream checks include four baseline trials and 20 optimized trials (five warmups, 15 measured runs): every run produced 4,422 scores/eight rejections with prediction parity. New tests cover speculative batch history, batch failures, crash recovery within a batch, interrupted append repair, bounded collection waits, and aggregate metrics.
 
 Full E3 replay on Windows and in Docker processed **4,430 records**, producing **4,422 scores and eight rejections**. Verification passed complete accounting, unique IDs, input order, finite probabilities, matching rejections, and agreement with chronologically constructed batch predictions (`rtol=1e-7`, `atol=1e-10`). This verifies execution and output correctness; the unlabeled stream cannot establish predictive accuracy.
 
@@ -132,7 +134,7 @@ Full-data E3 recovery verification forced a hard exit after 1,000 committed reco
 
 Before E3 promotion, the analysis refactor reproduced all 40 cross-validation fits across configuration selection, sensor ablation, telemetry history, and string-feature ablation, plus risk aggregation. E3 promotion then independently reproduced its five-fold results and refitted the deployment artifact. Per-session validation outputs remain local under `outputs/`.
 
-The earlier clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and a 15-test revision; the current clean-container check covers all 93 tests. Docker packaging checks exercised native PowerShell commands and WSL Make targets, including a path with spaces, an input outside the checkout, host output ownership, and missing-input failure. Hosted Ubuntu checks remain separate from these local results.
+The earlier clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and a 15-test revision; the current clean-container check covers all 104 tests. Docker packaging checks exercised native PowerShell commands and WSL Make targets, including a path with spaces, an input outside the checkout, host output ownership, and missing-input failure. Hosted Ubuntu checks remain separate from these local results.
 
 ## Assumptions and decisions
 
@@ -378,7 +380,7 @@ History preparation follows input order and stages earlier valid telemetry withi
 
 Metrics report inference call count, rows per largest call, and staged-history reuse separately from committed LRU hits/misses. Queue storage remains bounded independently of the additional batch buffer and candidate snapshots. Direct-file replay supports batching but retains unbounded account history.
 
-The [performance report](reports/performance/benchmark.md) records the controlled baseline, export optimization, and batch-size comparison. Reproduce the full-export reference or the incremental-export trials using:
+The [performance report](reports/performance/benchmark.md) records the controlled baseline, export optimization, and batch-size comparison. In the shuffled incremental-export trials, median throughput was 35.6 records/s at batch 1 and 134.1 at batch 64, with prediction parity for every size. Export row visits fell from 103,430 to 4,430. These are measured shared-host results, with ranges and approximate latency percentiles documented in the report. Reproduce the full-export reference or the incremental-export trials using:
 
 ```sh
 .venv/bin/python -m session_risk.analysis.performance --phase baseline --output reports/performance/baseline
