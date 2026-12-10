@@ -107,19 +107,25 @@ Since replay contains 40 accounts absent from training, I used five-fold stratif
 | Model | Mean fold AP | Pooled AP | Remaining-account AP |
 |---|---|---|---|
 | Stateless baseline | 0.9055 | 0.9095 | 0.1237 |
-| Telemetry-history model (E3) | 0.9415 | 0.9442 | 0.1260 |
+| Telemetry-history model | 0.9415 | 0.9442 | 0.1260 |
 
-Remaining-account AP excludes the six dominant suspicious accounts from evaluation. I retained E3 for its overall improvement, while recognizing the small gain outside those accounts. Historical risk-score smoothing worsened the ranking of suspicious sessions outside those six accounts and was rejected; see the [history experiment](reports/history/history_analysis.md).
+Remaining-account AP excludes the six dominant suspicious accounts from evaluation. I retained the telemetry-history model for its overall improvement, while recognizing the small gain outside those accounts. Historical risk-score smoothing worsened the ranking of suspicious sessions outside those six accounts and was rejected; see the [history experiment](reports/history/history_analysis.md).
 
 ### Expected performance on unseen data
 
-For unseen accounts from the same synthetic population, period, prevalence, and account mix, with comparable chronological history available, I would expect AP around 0.94. Since the same folds informed model selection, this estimate may be optimistic and should be confirmed on independently collected accounts. The unlabeled replay establishes execution correctness rather than predictive accuracy.
+For unseen accounts from a similar synthetic population and time period, I would expect overall AP around 0.94, provided prevalence, account mix, and available chronological history remain comparable. Account-grouped cross-validation supports this expectation with mean fold AP of 0.9415.
+
+Performance depends heavily on the type of suspicious activity. Excluding the six accounts with concentrated suspicious activity leaves pooled AP of 0.1260 at 0.43% positive prevalence. AP also depends on prevalence, so these subgroup scores are not directly comparable to overall AP. If unseen traffic contains fewer persistently suspicious accounts and more isolated suspicious sessions, overall performance could be substantially lower.
+
+Since the same folds informed model selection, these estimates may be optimistic and require confirmation on independently collected accounts. The unlabeled replay verifies execution correctness rather than predictive accuracy.
 
 ### Limitations and least confident aspect
 
-I am least confident about isolated suspicious sessions: six accounts contribute 583 of 646 positives, while remaining-account AP is only 0.1260 at 0.43% prevalence. Cold-start results also worsen with E3, based on just six positive first sessions. Later periods, real populations, and probability calibration need independent validation.
+I am least confident about detecting isolated suspicious sessions in otherwise normal accounts. Six accounts contribute 583 of the 646 positive training sessions, leaving only 63 positives across the remaining 134 accounts. Although historical telemetry improves overall AP, its improvement on these remaining accounts is marginal: 0.1237 to 0.1260.
 
-The [evaluation report](reports/evaluation.md) contains fold results and figures. Supporting evidence covers [E3 versus stateless](reports/telemetry/history_analysis.md), [feature ablations](reports/experiments/evaluation.md), [sensor subgroups](reports/subgroups/sensor_analysis.md), and the [structured-only baseline](reports/string_ablation/comparison.md). The [EDA notebook](notebooks/eda.ipynb) records the initial data investigation.
+I am also less confident about predictions during an account's first sessions, when little history is available. Observed cold-start AP and probability errors worsened after introducing telemetry history, although the comparison contains only six positive first sessions. Generalization to later periods and real-world traffic, along with probability calibration, remains unverified.
+
+The [evaluation report](reports/evaluation.md) contains fold results and figures. Supporting evidence covers [telemetry-history versus stateless models](reports/telemetry/history_analysis.md), [feature ablations](reports/experiments/evaluation.md), [sensor subgroups](reports/subgroups/sensor_analysis.md), and the [structured-only baseline](reports/string_ablation/comparison.md). The [EDA notebook](notebooks/eda.ipynb) records the initial data investigation.
 
 ## 3. Pipeline
 
