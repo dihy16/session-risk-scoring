@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!.dockerignore
+!requirements.txt
+!pyproject.toml
+!src/
+!src/**
+!artifacts/
+!artifacts/session_risk.joblib
+!artifacts/model_config.json
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/

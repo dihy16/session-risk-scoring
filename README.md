@@ -46,6 +46,37 @@ Replay saves progress in `outputs/replay.sqlite3` using Python's built-in SQLite
 
 Reporting tests run when the optional plotting dependencies are installed. To include them, run `python -m pip install -r requirements-evaluation.txt` using the virtual environment's interpreter, then `make test`. The test runner marks them as skipped when those dependencies are absent.
 
+### Optional Docker execution
+
+Docker packages the application, pinned dependencies, and fitted model. Input data, SQLite recovery state, and outputs stay on the host. This path requires Docker Engine or Docker Desktop running Linux containers, but does not require a host Python installation. Install Docker using the [official instructions](https://docs.docker.com/get-started/get-docker/). On Linux with Docker Engine installed, start its service with `sudo systemctl start docker`; Docker Desktop users can run `docker desktop start`. Confirm the engine is available with `docker info`.
+
+On Linux/macOS/Ubuntu WSL, use GNU Make and `realpath` (GNU coreutils where needed), then run from the repository root:
+
+```sh
+make docker-build
+make docker-run
+make docker-verify
+```
+
+Use `INPUT="../review-data/stream_sessions.csv"` to override the input and `IMAGE=session-risk:review` to override the image tag. The Make commands run with the host UID/GID so output ownership is preserved on Linux. The input mount is read-only; verification also mounts outputs read-only. The Docker build context excludes datasets, reports, notebooks, local notes, and Git metadata. The base-image digest is pinned in Dockerfile; the resolved runtime is Python 3.11.18 on Debian bookworm.
+
+Native Windows PowerShell can run the same image directly without the POSIX Make targets:
+
+```powershell
+docker desktop start
+docker build -t session-risk:local .
+$dockerInput = (Resolve-Path .\stream_sessions.csv).Path
+$dockerOutputs = (New-Item -ItemType Directory -Force -Path outputs).FullName
+docker run --rm --mount "type=bind,source=$dockerInput,target=/app/stream_sessions.csv,readonly" --mount "type=bind,source=$dockerOutputs,target=/app/outputs" session-risk:local
+docker run --rm --mount "type=bind,source=$dockerInput,target=/app/stream_sessions.csv,readonly" --mount "type=bind,source=$dockerOutputs,target=/app/outputs,readonly" session-risk:local python -m session_risk.verify
+```
+
+Both methods produce the same score/dead-letter schemas and persist `outputs/replay.sqlite3` on the host. Reusing that state resumes the same input/model; a different run needs a new state filename, supplied by overriding the container command with `python -m session_risk.replay --state outputs/another-run.sqlite3`. The virtualenv workflow remains available. Docker Compose and external services are unnecessary.
+
+### Automated checks
+
+The `Submission checks` GitHub Actions workflow has independent Ubuntu 24.04 jobs for Python tests/replay and Docker replay/verification. It runs on pushes to `main`, pull requests, and manual dispatch. Python checks install the optional evaluation dependencies so reporting tests also run. Both jobs use `tests/fixtures/stream_smoke.csv`, assert three scored and two rejected records, and check saved-model batch parity. The fixture is synthetic; reviewer datasets and per-session outputs are never published. Full supplied-data acceptance remains a local check.
+
 Setup uses `python3.11` on macOS and Linux and `python` on Windows. If Python 3.11 has a different executable name, use `make setup PYTHON=python3`, replacing `python3` as needed. Run all commands from the repository root. Make invokes the virtual environment's interpreter directly.
 
 For the Ubuntu installation above, use `make setup PYTHON="$HOME/.local/bin/python3.11"` for the setup step. That interpreter includes virtual environment and pip support. If an existing system Python reports `ensurepip is not available`, install the matching `python3.11-venv` package from the repository that provided that interpreter, or use the installation above. Use separate checkouts and virtual environments for Windows and Ubuntu WSL, since their `.venv` interpreter paths differ.
@@ -89,7 +120,7 @@ Each successful run closes both output files before reporting completion. With r
 
 ### Latest verification results
 
-The latest Windows regression run on 2026-12-10 used the recovery implementation based on revision `a511304`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **77 tests passed**, with no skips. The preceding dependency check reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, cached-prediction provenance, preservation of maintained Markdown, replay failure handling, output acceptance checks, and SQLite crash recovery. Recovery tests use hard subprocess exits before/after commits and between export replacements, plus storage/export failures, changed input/model identities, deduplication, and completed-run resume.
+The latest Windows regression run on 2026-12-10 used the Docker/CI implementation based on revision `d6fac0c`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **78 tests passed**, with no skips. The preceding dependency check reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, cached-prediction provenance, preservation of maintained Markdown, replay failure handling, output acceptance checks, and SQLite crash recovery. Recovery tests use hard subprocess exits before/after commits and between export replacements, plus storage/export failures, changed input/model identities, deduplication, and completed-run resume.
 
 Full replay on the same revision processed **4,430 records**, producing **4,422 scores and eight rejections**. Output verification passed complete record accounting, unique session IDs, input order, finite scores in `[0, 1]`, matching dead-letter records and reasons, and agreement with saved-model batch predictions (`rtol=1e-7`, `atol=1e-10`). This confirms pipeline execution and output correctness; the unlabeled stream cannot establish model accuracy.
 
@@ -97,7 +128,7 @@ Full-data recovery verification forced a hard process exit after 1,000 committed
 
 The analysis refactor was also checked by rerunning all 40 cross-validation fits across configuration selection, sensor ablation, telemetry history, and string-feature ablation, plus the score-history calculation. Numerical results matched the published summaries; maintained Markdown, published reports, and the deployed model artifact were preserved. Validation outputs were written separately under the local `outputs/` directory.
 
-The clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and an earlier revision with 15 tests. That run passed setup, all 15 tests, dependency checks, full replay, and output verification. The latest 77-test implementation has not yet been verified in a fresh Linux environment, and automated CI remains pending.
+The earlier clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and a revision with 15 tests. Current clean-container verification uses Python 3.11.18 on Debian bookworm: all 78 tests passed with optional evaluation dependencies, and full Docker replay produced 4,422 scores and eight rejections. Native PowerShell Docker commands and WSL Make targets also passed the synthetic fixture, including a path with spaces, an input outside the checkout, host output ownership, and missing-input failure. The GitHub Actions workflow provides ongoing Ubuntu Python and Docker checks; hosted-run results are separate from these local checks.
 
 ## Assumptions and decisions
 
@@ -287,4 +318,4 @@ At 100× the volume, first measure arrival rate and inference throughput, then b
 
 Local checkpoints and durable results are implemented for immutable CSV replay. Production would additionally require resilient shared storage, idempotent downstream delivery, retry policies, model version tracking and rollback, and alerts for queue depth, latency, rejection rate, feature drift, and labeled performance.
 
-The initial comparisons of balanced class weights, sensor detail, app major version, and missing-value indicators are complete. Log transforms and validation on additional accounts remain follow-up work. Docker packaging remains an optional follow-up.
+The initial comparisons of balanced class weights, sensor detail, app major version, and missing-value indicators are complete. Log transforms and validation on additional accounts remain follow-up work. Docker packaging is available as an optional execution method.

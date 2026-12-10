@@ -1,0 +1,6 @@
+account_id,app_build_channel,battery_level,client_ua,connection_type,event_ts,granted_permissions,handshake_ms,hour_of_day,noise_a,noise_b,noise_c,os_family,process_count,ram_used_ratio,retry_count,scan_duration_ms,sensor_consistency,sensor_payload,session_duration_s,session_id,step_ratio,storage_free_ratio,visible_network_count
+a1,,1,,,2026-01-01T00:00:00Z,,1,1,1,1,1,,1,1,1,1,1,"{""gyro"":{""mean"":0,""var"":1,""n"":3}}",1,s1,1,1,1
+a1,,1,,,,,1,1,1,1,1,,1,1,1,1,1,"{""gyro"":{""mean"":0,""var"":1,""n"":3}}",1,s2,1,1,1
+a1,,,,,2026-01-01T00:00:00Z,,1,1,1,1,1,,1,1,1,1,,"{""gyro"":{""mean"":0,""var"":1,""n"":3}}",1,s3,1,1,1
+a1,,1,,,2026-01-01T00:00:00Z,,1,1,1,1,1,,1,1,1,1,1,broken,1,s4,1,1,1
+a1,,1,,unfamiliar,2026-01-01T00:00:00Z,new.permission,1,1,1,1,1,,1,1,1,1,1,"{""gyro"":{""mean"":0,""var"":1,""n"":3}}",1,s5,1,1,1

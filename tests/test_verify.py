@@ -31,6 +31,14 @@ class VerifyTests(unittest.TestCase):
     def test_real_artifact_replay_matches_batch_predictions(self):
         self.assertEqual(self.verify(), (3, 2))
 
+    def test_committed_ci_fixture_has_three_scores_and_two_rejections(self):
+        fixture = Path(__file__).resolve().parent / "fixtures/stream_smoke.csv"
+        with self.assertLogs("session_risk.replay", level="WARNING"):
+            stats = run_replay(fixture, self.model, self.scores, self.rejected,
+                               state_path=self.scores.parent / "smoke.sqlite3")
+        self.assertEqual((stats.scored, stats.rejected), (3, 2))
+        self.assertEqual(verify_outputs(fixture, self.model, self.scores, self.rejected), (3, 2))
+
     def test_rejects_missing_duplicate_reordered_and_invalid_scores(self):
         with self.scores.open(newline="", encoding="utf-8") as file:
             header, *rows = list(csv.reader(file))

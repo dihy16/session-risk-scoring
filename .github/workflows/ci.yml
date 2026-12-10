@@ -1,0 +1,50 @@
+name: Submission checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python tests and replay
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: make setup PYTHON=python
+      - run: .venv/bin/python -m pip install -r requirements-evaluation.txt
+      - run: .venv/bin/python -m pip check
+      - run: make test
+      - run: make replay INPUT=tests/fixtures/stream_smoke.csv
+      - run: make verify INPUT=tests/fixtures/stream_smoke.csv
+      - name: Assert expected fixture counts
+        run: |
+          .venv/bin/python - <<'PY'
+          import csv, json
+          from pathlib import Path
+          with Path('outputs/scores.csv').open() as source:
+              assert len(list(csv.DictReader(source))) == 3
+          assert len([json.loads(line) for line in Path('outputs/rejected.jsonl').read_text().splitlines()]) == 2
+          PY
+
+  docker:
+    name: Docker replay and verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: make docker-build
+      - run: make docker-run INPUT=tests/fixtures/stream_smoke.csv
+      - run: make docker-verify INPUT=tests/fixtures/stream_smoke.csv
+      - name: Assert expected fixture counts inside image
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD/outputs,target=/app/outputs,readonly" session-risk:local python -c \
+            "import csv,json; from pathlib import Path; assert len(list(csv.DictReader(Path('outputs/scores.csv').open()))) == 3; assert len([json.loads(line) for line in Path('outputs/rejected.jsonl').read_text().splitlines()]) == 2"
