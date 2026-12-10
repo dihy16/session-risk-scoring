@@ -2,5 +2,6 @@
 /.venv/
 /sessions_train.csv
 /stream_sessions.csv
+/reports/oof_predictions.csv
 __pycache__/
 *.egg-info/

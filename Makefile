@@ -1,4 +1,5 @@
 INPUT ?= stream_sessions.csv
+TRAIN_INPUT ?= sessions_train.csv
 
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
@@ -8,7 +9,7 @@ PYTHON ?= python3.11
 VENV_PYTHON := .venv/bin/python
 endif
 
-.PHONY: setup test replay
+.PHONY: setup test replay verify report
 
 setup:
 	"$(PYTHON)" -m venv .venv
@@ -19,3 +20,10 @@ test:
 
 replay:
 	"$(VENV_PYTHON)" -m session_risk.replay --input "$(INPUT)"
+
+verify:
+	"$(VENV_PYTHON)" -m session_risk.verify --input "$(INPUT)"
+
+report:
+	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
+	"$(VENV_PYTHON)" -m session_risk.train --input "$(TRAIN_INPUT)" --report-dir reports

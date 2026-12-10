@@ -27,16 +27,26 @@ def build_model() -> Pipeline:
 
 
 def evaluate_folds(
-    sessions: Sequence[Session], labels: Sequence[int], account_ids: Sequence[str]
+    sessions: Sequence[Session], labels: Sequence[int], account_ids: Sequence[str],
+    *, report_dir: Path | None = None,
 ) -> list[tuple[int, int, float]]:
     """Return validation row count, positive count, and AP for each fold."""
     results = []
-    for train_indices, val_indices in iter_account_folds(labels, account_ids):
+    predictions = np.full(len(labels), np.nan)
+    validation_folds = np.zeros(len(labels), dtype=int)
+    for fold, (train_indices, val_indices) in enumerate(iter_account_folds(labels, account_ids), start=1):
         model = build_model()
         model.fit([sessions[index] for index in train_indices], [labels[index] for index in train_indices])
         val_labels = [labels[index] for index in val_indices]
         scores = model.predict_proba([sessions[index] for index in val_indices])[:, 1]
+        predictions[val_indices] = scores
+        validation_folds[val_indices] = fold
         results.append((len(val_labels), sum(val_labels), average_precision_score(val_labels, scores)))
+    if report_dir is not None:
+        from session_risk.reporting import save_evaluation_report
+
+        save_evaluation_report(sessions, labels, account_ids, predictions, validation_folds, report_dir)
+        print(f"Saved held-out evaluation reports to {report_dir}")
     return results
 
 
@@ -65,6 +75,8 @@ def main() -> None:
                         help="Path to the labeled training CSV (default: %(default)s)")
     parser.add_argument("--output", type=Path, default=Path("artifacts/session_risk.joblib"),
                         help="Path for the trained pipeline (default: %(default)s)")
+    parser.add_argument("--report-dir", type=Path,
+                        help="Also save held-out predictions, metrics, figures, and an evaluation report")
     args = parser.parse_args()
 
     try:
@@ -73,7 +85,7 @@ def main() -> None:
         sessions = read_labeled_sessions(args.input, required_fields=RAW_FEATURE_FIELDS)
         labels = [int(session.pop("label")) for session in sessions]
         account_ids = [session["account_id"] for session in sessions]
-        results = evaluate_folds(sessions, labels, account_ids)
+        results = evaluate_folds(sessions, labels, account_ids, report_dir=args.report_dir)
 
         writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
         writer.writerow(("fold", "val_sessions", "val_positives", "val_positive_rate", "average_precision"))

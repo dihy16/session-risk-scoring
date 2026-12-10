@@ -23,9 +23,10 @@ Place your supplied `stream_sessions.csv` in the repository root and run the set
 make setup
 make test
 make replay
+make verify
 ```
 
-`make setup` creates `.venv` and installs the package. `make test` runs the ten unit tests. `make replay` loads the committed model and processes the supplied stream. The CSVs are provided by the reviewer and are Git-ignored.
+`make setup` creates `.venv` and installs the package. `make test` runs the unit and integration tests. `make replay` loads the committed model and processes the supplied stream. `make verify` checks the completed output files against the input and saved model. The CSVs are provided by the reviewer and are Git-ignored.
 
 Setup uses `python3.11` on macOS and Linux and `python` on Windows. If Python 3.11 has a different executable name, use `make setup PYTHON=python3`, replacing `python3` as needed. Run all commands from the repository root. Make invokes the virtual environment's interpreter directly.
 
@@ -33,6 +34,7 @@ An input path override lets you keep the CSV elsewhere.
 
 ```sh
 make replay INPUT="../review-data/stream_sessions.csv"
+make verify INPUT="../review-data/stream_sessions.csv"
 ```
 
 The supplied 4,430 sessions produce the following outputs.
@@ -43,6 +45,8 @@ The supplied 4,430 sessions produce the following outputs.
 | `outputs/rejected.jsonl` | Eight JSON records with `line_number`, `session_id` when available, `reason`, and `raw_record` |
 
 The risk score is the model's class-1 probability in `[0, 1]`, with larger values indicating greater suspicion. Replay emits scores directly without applying a classification threshold. Logs go to standard error, including warnings for rejected rows and a final count of `processed=4430 scored=4422 rejected=8`.
+
+Verification checks complete record accounting, unique session IDs, score range and order, the raw rejected records and their reasons, and agreement with batch predictions from the saved model (`rtol=1e-7`, `atol=1e-10`). It exits with a nonzero status when a check fails. Counts are derived from the input so the command also works with other stream files. Verification uses the same record validation rules as replay and loads the valid sessions into memory for the batch comparison.
 
 Each successful run closes both output files before reporting completion. A rerun replaces them. The setup and full replay were verified in a fresh local clone with an isolated virtual environment and an input CSV outside the checkout. All ten tests passed, score order matched input order, and every score was finite and in range. A missing model preserved existing output files.
 
@@ -93,6 +97,10 @@ Average precision measures how well the scores rank suspicious sessions under th
 | 5 | 2,998 | 121 | 0.9366 |
 | Mean | | | **0.8932** |
 
+The [evaluation report](reports/evaluation.md) includes precision–recall curves, fold performance figures, probability diagnostics, methodology, and limitations. Summary metrics are saved alongside it under `reports/`. Per-session held-out predictions are generated locally and Git-ignored.
+
+![Average precision across validation folds](reports/figures/fold_average_precision.png)
+
 These results estimate ranking performance for unseen accounts drawn from the same synthetic data distribution. Performance on the unlabeled replay set awaits the reviewers' labels. The part I am least confident about is generalization across suspicious accounts. Six accounts contribute 583 of the 646 positives, and major version is constant within each account, so the result may depend on which account behaviors and versions appear in validation. Score calibration and an operational alert threshold would also require validation.
 
 ### Retraining
@@ -113,6 +121,8 @@ The equivalent commands in Windows PowerShell use the interpreter under `Scripts
 
 The shared CSV loader validates IDs, duplicate sessions, and binary labels. The splitter reports the fold allocation counts. Training reports each fold's average precision, refits on all 15,368 labeled sessions, and saves `artifacts/session_risk.joblib`. It reloads a temporary artifact to verify matching probabilities before replacing the final model. Replay loads that pipeline once at startup and performs a scoring check before opening either output.
 
+Run `make report` to regenerate the evaluation report and figures. This installs the additional pinned dependencies in `requirements-evaluation.txt`, reruns validation, and refits the final model. Override the labeled input using `make report TRAIN_INPUT="../review-data/sessions_train.csv"`. The replay environment uses `requirements.txt`.
+
 ## Architecture
 
 Training and replay are separate CLI entry points connected by the saved model artifact. Training fits feature preprocessing and logistic regression together. Replay loads that fitted pipeline and reuses its transformations for inference.
@@ -122,6 +132,7 @@ Training and replay are separate CLI entry points connected by the saved model a
 ```mermaid
 flowchart LR
     T[sessions_train.csv] --> CV[Five-fold account-grouped validation]
+    CV --> E[Evaluation metrics and figures]
     CV --> F[Refit pipeline on all labeled rows]
     F --> M[session_risk.joblib]
 ```
