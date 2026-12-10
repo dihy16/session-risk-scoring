@@ -68,7 +68,7 @@ Verification checks complete record accounting, unique session IDs, score range 
 
 ### Successful run example
 
-The Ubuntu verification run produced the following messages for the supplied stream. Throughput and latency vary by machine.
+The earlier clean Ubuntu verification run produced the following messages for the supplied stream. That run used the earlier 15-test revision. Throughput and latency vary by machine.
 
 ```text
 INFO Complete processed=4430 scored=4422 rejected=8 throughput=226.4 rows/s mean_latency=1103.76 ms max_latency=1317.58 ms peak_queue_depth=256
@@ -82,7 +82,15 @@ Streaming and batch predictions match (rtol=1e-7, atol=1e-10)
 All acceptance checks passed.
 ```
 
-Each successful run closes both output files before reporting completion. A rerun replaces them. Setup and full replay were verified in fresh local clones on Windows and Ubuntu WSL with isolated virtual environments and the input CSV outside the checkout. On Ubuntu, all 15 tests passed, `pip check` found consistent dependencies, and `make verify` confirmed complete accounting, score order and range, and agreement with batch predictions. The earlier Windows verification also confirmed that a missing model preserved existing output files.
+Each successful run closes both output files before reporting completion. A rerun replaces them. Setup and full replay were previously verified in fresh local clones on Windows and Ubuntu WSL with isolated virtual environments and the input CSV outside the checkout. The earlier Windows verification also confirmed that a missing model preserved existing output files.
+
+### Latest verification results
+
+The latest Windows regression run on 2026-12-10 used revision `6db2f24`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **58 tests passed**, with no skips, and `pip check` reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, replay failure handling, and output acceptance checks.
+
+Full replay on the same revision processed **4,430 records**, producing **4,422 scores and eight rejections**. Output verification passed complete record accounting, unique session IDs, input order, finite scores in `[0, 1]`, matching dead-letter records and reasons, and agreement with saved-model batch predictions (`rtol=1e-7`, `atol=1e-10`). This confirms pipeline execution and output correctness; the unlabeled stream cannot establish model accuracy.
+
+The clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and an earlier revision with 15 tests. That run passed setup, all 15 tests, dependency checks, full replay, and output verification. The latest 58-test revision has not yet been verified in a fresh Linux environment, and automated CI remains pending.
 
 ## Assumptions and decisions
 
@@ -147,7 +155,9 @@ The [evaluation report](reports/evaluation.md) includes precision–recall curve
 
 ![Average precision across validation folds](reports/figures/fold_average_precision.png)
 
-The original baseline provided an estimate for unseen accounts from the same synthetic distribution. The selected configuration's 0.9055 AP was measured on the folds also used to choose it, so it is a model-selection result. Performance on the unlabeled replay set awaits the reviewers' labels. The part I am least confident about is generalization across suspicious accounts. Six accounts contribute 583 of the 646 positives, so the result may depend on the account behaviors represented in validation. Score calibration and an operational alert threshold would also require validation.
+**Expected performance on unseen data.** For new accounts from the same synthetic population and time period, with a similar positive prevalence and mix of account behavior, my working expectation for the deployed stateless model is **average precision around 0.90**. The supporting grouped-validation results are mean fold AP 0.9055, pooled AP 0.9095, and individual fold AP from 0.8592 to 0.9619. The fold range describes observed variation; it is not a prediction interval for future performance. The configuration was selected using these same folds, so the expectation may be optimistic and requires confirmation on independent accounts.
+
+This overall expectation does not describe isolated suspicious activity equally well. Outside the six dominant positive accounts, pooled AP is 0.1237 at 0.43% positive prevalence. Performance will depend on how frequently those isolated positives occur in unseen data. Six accounts contribute 583 of the 646 training positives, making generalization across suspicious accounts the least certain part of the result. Later time periods and real-world populations have not been evaluated. The unlabeled replay data verifies inference behavior but cannot establish predictive performance without labels. Score calibration and precision/recall at an operational alert threshold also require further validation.
 
 The [sensor subgroup analysis](reports/subgroups/sensor_analysis.md) separates the dominant six accounts from the remaining 134. On the remaining accounts, the selected model has pooled AP of 0.1237 at 0.43% positive prevalence. The one-sensor positive examples all belong to the dominant accounts, although the broader sensor-count relationship persists outside them. Removing the explicit count while retaining per-sensor flags and statistics changes remaining-account pooled AP to 0.1220. This measures the count's added value within the existing representation. The EDA notebook includes the subgroup rate plots and sample sizes.
 
