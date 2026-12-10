@@ -9,7 +9,7 @@ PYTHON ?= python3.11
 VENV_PYTHON := .venv/bin/python
 endif
 
-.PHONY: setup test replay verify report
+.PHONY: setup test replay verify report experiments
 
 setup:
 	"$(PYTHON)" -m venv .venv
@@ -26,4 +26,8 @@ verify:
 
 report:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
-	"$(VENV_PYTHON)" -m session_risk.train --input "$(TRAIN_INPUT)" --report-dir reports
+	"$(VENV_PYTHON)" -m session_risk.train --input "$(TRAIN_INPUT)" --report-dir reports --config artifacts/model_config.json
+
+experiments:
+	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
+	"$(VENV_PYTHON)" -m session_risk.experiments --input "$(TRAIN_INPUT)"

@@ -1,0 +1,98 @@
+{
+  "sessions": 15368,
+  "accounts": 140,
+  "positives": 646,
+  "positive_rate": 0.0420353982300885,
+  "mean_fold_average_precision": 0.8877981681135324,
+  "fold_average_precision_sample_std": 0.04742246802494495,
+  "pooled_held_out": {
+    "average_precision": 0.8872888916496733,
+    "roc_auc": 0.9843196067636185,
+    "brier_score": 0.03260859503251746,
+    "log_loss": 0.11754913922323261
+  },
+  "folds": [
+    {
+      "fold": 1,
+      "train_sessions": 12217,
+      "validation_sessions": 3151,
+      "validation_accounts": 29,
+      "positive_sessions": 173,
+      "positive_rate": 0.054903205331640746,
+      "average_precision": 0.8753167159055242,
+      "roc_auc": 0.9839788506853728,
+      "brier_score": 0.03668001307114575,
+      "log_loss": 0.1289094017194131
+    },
+    {
+      "fold": 2,
+      "train_sessions": 12285,
+      "validation_sessions": 3083,
+      "validation_accounts": 28,
+      "positive_sessions": 134,
+      "positive_rate": 0.04346415828738242,
+      "average_precision": 0.9563092942682039,
+      "roc_auc": 0.992352580940668,
+      "brier_score": 0.022117203931497065,
+      "log_loss": 0.08207237402829332
+    },
+    {
+      "fold": 3,
+      "train_sessions": 12298,
+      "validation_sessions": 3070,
+      "validation_accounts": 28,
+      "positive_sessions": 117,
+      "positive_rate": 0.03811074918566775,
+      "average_precision": 0.8376355434602828,
+      "roc_auc": 0.9686860530070824,
+      "brier_score": 0.047967263447879036,
+      "log_loss": 0.16927864696363365
+    },
+    {
+      "fold": 4,
+      "train_sessions": 12302,
+      "validation_sessions": 3066,
+      "validation_accounts": 28,
+      "positive_sessions": 101,
+      "positive_rate": 0.03294194390084801,
+      "average_precision": 0.8564700947620382,
+      "roc_auc": 0.98552418479622,
+      "brier_score": 0.031695566741239876,
+      "log_loss": 0.11431042755063742
+    },
+    {
+      "fold": 5,
+      "train_sessions": 12370,
+      "validation_sessions": 2998,
+      "validation_accounts": 27,
+      "positive_sessions": 121,
+      "positive_rate": 0.04036024016010674,
+      "average_precision": 0.9132591921716137,
+      "roc_auc": 0.9896615218446672,
+      "brier_score": 0.024324456683826677,
+      "log_loss": 0.09243205489890932
+    }
+  ],
+  "evaluation": {
+    "splitter": "StratifiedGroupKFold",
+    "n_splits": 5,
+    "shuffle": false,
+    "group": "account_id"
+  },
+  "model": {
+    "type": "LogisticRegression",
+    "C": 1.0,
+    "solver": "lbfgs",
+    "max_iter": 1000,
+    "include_major_version": true,
+    "include_sensor_details": true,
+    "add_missing_indicators": false,
+    "class_weight": "balanced"
+  },
+  "runtime": {
+    "python": "3.11.16",
+    "numpy": "2.4.6",
+    "scikit-learn": "1.9.0",
+    "matplotlib": "3.11.2"
+  }
+}

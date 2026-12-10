@@ -2,8 +2,11 @@
 
 import argparse
 import csv
+import json
 import sys
+import warnings
 from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import mean
 from tempfile import NamedTemporaryFile
@@ -11,6 +14,7 @@ from tempfile import NamedTemporaryFile
 import joblib
 import numpy as np
 from sklearn.linear_model import LogisticRegression
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import average_precision_score
 from sklearn.pipeline import Pipeline
 
@@ -18,41 +22,100 @@ from session_risk.data import read_labeled_sessions
 from session_risk.features import RAW_FEATURE_FIELDS, Session, build_preprocessor
 from session_risk.split import iter_account_folds
 
-def build_model() -> Pipeline:
+@dataclass(frozen=True)
+class ModelConfig:
+    include_major_version: bool = True
+    include_sensor_details: bool = True
+    add_missing_indicators: bool = False
+    class_weight: str | None = None
+
+    def __post_init__(self):
+        for name in ("include_major_version", "include_sensor_details", "add_missing_indicators"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name} must be a boolean.")
+        if self.class_weight not in (None, "balanced"):
+            raise ValueError("class_weight must be null or balanced.")
+
+
+@dataclass
+class FoldEvaluation:
+    results: list[tuple[int, int, float]]
+    scores: np.ndarray
+    validation_folds: np.ndarray
+
+
+def build_model(config: ModelConfig = ModelConfig()) -> Pipeline:
     """Use the same preprocessing and classifier for each fold and the final fit."""
     return Pipeline([
-        ("preprocess", build_preprocessor(include_major_version=True)),
-        ("classifier", LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000)),
+        ("preprocess", build_preprocessor(
+            include_major_version=config.include_major_version,
+            include_sensor_details=config.include_sensor_details,
+            add_missing_indicators=config.add_missing_indicators,
+        )),
+        ("classifier", LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000,
+                                          class_weight=config.class_weight)),
     ])
 
 
-def evaluate_folds(
+def model_metadata(config: ModelConfig) -> dict:
+    classifier = build_model(config).named_steps["classifier"]
+    parameters = classifier.get_params()
+    return {"type": type(classifier).__name__, **{
+        name: parameters[name] for name in ("C", "solver", "max_iter")
+    }, **asdict(config)}
+
+
+def collect_fold_predictions(
     sessions: Sequence[Session], labels: Sequence[int], account_ids: Sequence[str],
-    *, report_dir: Path | None = None,
-) -> list[tuple[int, int, float]]:
-    """Return validation row count, positive count, and AP for each fold."""
+    *, config: ModelConfig = ModelConfig(),
+    split_indices: Sequence[tuple[list[int], list[int]]] | None = None,
+) -> FoldEvaluation:
+    """Fit fresh pipelines using a fixed allocation and return held-out scores."""
+    if split_indices is None:
+        split_indices = list(iter_account_folds(labels, account_ids))
     results = []
     predictions = np.full(len(labels), np.nan)
     validation_folds = np.zeros(len(labels), dtype=int)
-    for fold, (train_indices, val_indices) in enumerate(iter_account_folds(labels, account_ids), start=1):
-        model = build_model()
-        model.fit([sessions[index] for index in train_indices], [labels[index] for index in train_indices])
+    for fold, (train_indices, val_indices) in enumerate(split_indices, start=1):
+        if set(train_indices) & set(val_indices):
+            raise ValueError(f"Fold {fold} shares training and validation rows.")
+        if {account_ids[index] for index in train_indices} & {account_ids[index] for index in val_indices}:
+            raise ValueError(f"Fold {fold} shares training and validation accounts.")
+        if validation_folds[val_indices].any():
+            raise ValueError("A session was allocated to validation more than once.")
+        model = build_model(config)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ConvergenceWarning)
+            model.fit([sessions[index] for index in train_indices], [labels[index] for index in train_indices])
         val_labels = [labels[index] for index in val_indices]
         scores = model.predict_proba([sessions[index] for index in val_indices])[:, 1]
         predictions[val_indices] = scores
         validation_folds[val_indices] = fold
         results.append((len(val_labels), sum(val_labels), average_precision_score(val_labels, scores)))
+    if not np.isfinite(predictions).all() or (validation_folds == 0).any():
+        raise ValueError("Every session requires one finite held-out prediction.")
+    return FoldEvaluation(results, predictions, validation_folds)
+
+
+def evaluate_folds(
+    sessions: Sequence[Session], labels: Sequence[int], account_ids: Sequence[str],
+    *, report_dir: Path | None = None, config: ModelConfig = ModelConfig(),
+) -> list[tuple[int, int, float]]:
+    evaluation = collect_fold_predictions(sessions, labels, account_ids, config=config)
     if report_dir is not None:
         from session_risk.reporting import save_evaluation_report
 
-        save_evaluation_report(sessions, labels, account_ids, predictions, validation_folds, report_dir)
+        save_evaluation_report(sessions, labels, account_ids, evaluation.scores, evaluation.validation_folds,
+                               report_dir, model_settings=model_metadata(config))
         print(f"Saved held-out evaluation reports to {report_dir}")
-    return results
+    return evaluation.results
 
 
-def fit_and_save(sessions: Sequence[Session], labels: Sequence[int], output: Path) -> None:
+def fit_and_save(
+    sessions: Sequence[Session], labels: Sequence[int], output: Path, *, config: ModelConfig = ModelConfig(),
+) -> None:
     """Fit on all labeled rows and publish the artifact after a round-trip check."""
-    model = build_model().fit(sessions, labels)
+    model = build_model(config).fit(sessions, labels)
     sample = sessions[::max(1, len(sessions) // 32)][:32]
     expected = model.predict_proba(sample)
 
@@ -77,15 +140,19 @@ def main() -> None:
                         help="Path for the trained pipeline (default: %(default)s)")
     parser.add_argument("--report-dir", type=Path,
                         help="Also save held-out predictions, metrics, figures, and an evaluation report")
+    parser.add_argument("--config", type=Path, help="JSON model configuration, otherwise use the original baseline")
     args = parser.parse_args()
 
     try:
         if args.output.resolve() == args.input.resolve():
             raise ValueError("The input CSV and model output must have different paths.")
+        config = ModelConfig()
+        if args.config is not None:
+            config = ModelConfig(**json.loads(args.config.read_text(encoding="utf-8")))
         sessions = read_labeled_sessions(args.input, required_fields=RAW_FEATURE_FIELDS)
         labels = [int(session.pop("label")) for session in sessions]
         account_ids = [session["account_id"] for session in sessions]
-        results = evaluate_folds(sessions, labels, account_ids, report_dir=args.report_dir)
+        results = evaluate_folds(sessions, labels, account_ids, report_dir=args.report_dir, config=config)
 
         writer = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
         writer.writerow(("fold", "val_sessions", "val_positives", "val_positive_rate", "average_precision"))
@@ -93,8 +160,8 @@ def main() -> None:
             writer.writerow((fold, size, positives, f"{positives / size:.2%}", f"{ap:.4f}"))
         print(f"Mean average precision: {mean(ap for _, _, ap in results):.4f}", flush=True)
 
-        fit_and_save(sessions, labels, args.output)
-    except (OSError, ValueError, csv.Error) as error:
+        fit_and_save(sessions, labels, args.output, config=config)
+    except (OSError, ValueError, TypeError, csv.Error) as error:
         parser.error(str(error))
 
     print(f"Saved verified pipeline trained on {len(sessions):,} sessions to {args.output}")

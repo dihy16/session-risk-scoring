@@ -8,7 +8,21 @@ At inference time, sessions are processed continuously through a producer–cons
 
 ## How to run
 
-Prerequisites are Git, Python 3.11 with `venv` and `pip`, GNU Make, and internet access for setup. The environment was verified with Python 3.11.16 on Windows. Setup installs the pinned runtime dependencies from `requirements.txt` and uses the build dependency pinned in `pyproject.toml`.
+Prerequisites are Git, Python 3.11 with `venv` and `pip`, GNU Make, and internet access for setup. The environment was verified with Python 3.11.16 on Windows and Python 3.11.15 on Ubuntu 24.04.3 under WSL. Setup installs the pinned runtime dependencies from `requirements.txt` and uses the build dependency pinned in `pyproject.toml`.
+
+### Ubuntu 24.04 prerequisites
+
+Ubuntu 24.04 ships Python 3.12 by default. If Python 3.11 is missing, install the prerequisites and a separate Python 3.11 interpreter using the following commands. The package installation requires sudo access. [Ubuntu Python package](https://packages.ubuntu.com/noble/python3), [uv installation](https://docs.astral.sh/uv/getting-started/installation/), [uv Python installation](https://docs.astral.sh/uv/guides/install-python/)
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git make curl ca-certificates
+curl -LsSf https://astral.sh/uv/install.sh | sh
+"$HOME/.local/bin/uv" python install 3.11
+"$HOME/.local/bin/python3.11" --version
+```
+
+### Setup and replay
 
 Start by cloning the repository into a new directory.
 
@@ -28,7 +42,11 @@ make verify
 
 `make setup` creates `.venv` and installs the package. `make test` runs the unit and integration tests. `make replay` loads the committed model and processes the supplied stream. `make verify` checks the completed output files against the input and saved model. The CSVs are provided by the reviewer and are Git-ignored.
 
+Reporting tests run when the optional plotting dependencies are installed. To include them, run `python -m pip install -r requirements-evaluation.txt` using the virtual environment's interpreter, then `make test`. The test runner marks them as skipped when those dependencies are absent.
+
 Setup uses `python3.11` on macOS and Linux and `python` on Windows. If Python 3.11 has a different executable name, use `make setup PYTHON=python3`, replacing `python3` as needed. Run all commands from the repository root. Make invokes the virtual environment's interpreter directly.
+
+For the Ubuntu installation above, use `make setup PYTHON="$HOME/.local/bin/python3.11"` for the setup step. That interpreter includes virtual environment and pip support. If an existing system Python reports `ensurepip is not available`, install the matching `python3.11-venv` package from the repository that provided that interpreter, or use the installation above. Use separate checkouts and virtual environments for Windows and Ubuntu WSL, since their `.venv` interpreter paths differ.
 
 An input path override lets you keep the CSV elsewhere.
 
@@ -48,7 +66,23 @@ The risk score is the model's class-1 probability in `[0, 1]`, with larger value
 
 Verification checks complete record accounting, unique session IDs, score range and order, the raw rejected records and their reasons, and agreement with batch predictions from the saved model (`rtol=1e-7`, `atol=1e-10`). It exits with a nonzero status when a check fails. Counts are derived from the input so the command also works with other stream files. Verification uses the same record validation rules as replay and loads the valid sessions into memory for the batch comparison.
 
-Each successful run closes both output files before reporting completion. A rerun replaces them. The setup and full replay were verified in a fresh local clone with an isolated virtual environment and an input CSV outside the checkout. All ten tests passed, score order matched input order, and every score was finite and in range. A missing model preserved existing output files.
+### Successful run example
+
+The Ubuntu verification run produced the following messages for the supplied stream. Throughput and latency vary by machine.
+
+```text
+INFO Complete processed=4430 scored=4422 rejected=8 throughput=226.4 rows/s mean_latency=1103.76 ms max_latency=1317.58 ms peak_queue_depth=256
+Input records accounted for: 4430
+Scored sessions: 4422
+Rejected sessions: 8
+All risk scores finite and within [0, 1]
+Input ordering preserved, with unique session IDs and complete record accounting
+Dead-letter records and reasons match input validation
+Streaming and batch predictions match (rtol=1e-7, atol=1e-10)
+All acceptance checks passed.
+```
+
+Each successful run closes both output files before reporting completion. A rerun replaces them. Setup and full replay were verified in fresh local clones on Windows and Ubuntu WSL with isolated virtual environments and the input CSV outside the checkout. On Ubuntu, all 15 tests passed, `pip check` found consistent dependencies, and `make verify` confirmed complete accounting, score order and range, and agreement with batch predictions. The earlier Windows verification also confirmed that a missing model preserved existing output files.
 
 ## Assumptions and decisions
 
@@ -73,7 +107,7 @@ L2-regularized logistic regression provides a compact, reproducible baseline. It
 | `event_ts` | Parse timezone-aware timestamps into UTC. Sine and cosine of UTC hour preserve the daily cycle, and weekday is categorical. |
 | `sensor_payload` | Parse JSON into a sensor count and presence, mean, variance, and sample-count features for eight supported sensors. These capture sensor availability and reading patterns. |
 | `granted_permissions` | Normalize case and whitespace, split on semicolons, and deduplicate. Keep the total count and presence flags for ten supported permissions to describe access available to the app. |
-| `client_ua` | Parse the app major version across formatting variants. Use the existing structured OS and build-channel columns, which matched their parsed client values in the EDA. Full app versions are strongly associated with accounts and are excluded. |
+| `client_ua` | Parse app major version across formatting variants for the controlled comparison. Validation favored removing it. Keep the structured OS and build-channel fields, which matched their parsed client values in the EDA. Full versions are strongly associated with accounts and are excluded. |
 | Structured fields | Keep eleven numeric timing, count, and ratio fields, plus connection type, OS family, and build channel. Normalize categorical case and whitespace. |
 
 Both IDs and the `noise_*` columns are excluded from model features. The supplied `hour_of_day` differs from the timestamp's UTC hour, and its semantics remain unclear, so the model uses timestamp-derived time features. The EDA's implied hour offsets describe a discrepancy whose cause is uncertain.
@@ -90,18 +124,30 @@ Average precision measures how well the scores rank suspicious sessions under th
 
 | Validation fold | Sessions | Positive sessions | Average precision |
 |---|---|---|---|
-| 1 | 3,151 | 173 | 0.8595 |
-| 2 | 3,083 | 134 | 0.9603 |
-| 3 | 3,070 | 117 | 0.8475 |
-| 4 | 3,066 | 101 | 0.8622 |
-| 5 | 2,998 | 121 | 0.9366 |
-| Mean | | | **0.8932** |
+| 1 | 3,151 | 173 | 0.8978 |
+| 2 | 3,083 | 134 | 0.9619 |
+| 3 | 3,070 | 117 | 0.8715 |
+| 4 | 3,066 | 101 | 0.8592 |
+| 5 | 2,998 | 121 | 0.9373 |
+| Mean | | | **0.9055** |
+
+The table describes the selected configuration. Controlled comparisons used a predeclared rule requiring an AP gain of at least 0.005 and improvements on at least three folds. Removing app major version met that rule, improving mean AP from 0.8932 to 0.9055 across four folds. The selected model keeps per-sensor details and default class weights.
+
+| Experiment | Mean AP | AP difference from baseline | Improved folds |
+|---|---|---|---|
+| Original baseline | 0.8932 | 0.0000 | 0 |
+| Remove app major version | **0.9055** | **+0.0123** | **4** |
+| Sensor count alone | 0.8594 | -0.0338 | 0 |
+| Balanced class weights | 0.8878 | -0.0054 | 1 |
+| Missing-value indicators | 0.8967 | +0.0035 | 5 |
+
+Missing-value indicators improved every fold but fell below the predeclared mean-gain tolerance. One individual change qualified, so the rule selected it directly. The [experiment report](reports/experiments/evaluation.md) records all 25 fits, paired fold differences, probability diagnostics, configurations, and comparison figures.
 
 The [evaluation report](reports/evaluation.md) includes precision–recall curves, fold performance figures, probability diagnostics, methodology, and limitations. Summary metrics are saved alongside it under `reports/`. Per-session held-out predictions are generated locally and Git-ignored.
 
 ![Average precision across validation folds](reports/figures/fold_average_precision.png)
 
-These results estimate ranking performance for unseen accounts drawn from the same synthetic data distribution. Performance on the unlabeled replay set awaits the reviewers' labels. The part I am least confident about is generalization across suspicious accounts. Six accounts contribute 583 of the 646 positives, and major version is constant within each account, so the result may depend on which account behaviors and versions appear in validation. Score calibration and an operational alert threshold would also require validation.
+The original baseline provided an estimate for unseen accounts from the same synthetic distribution. The selected configuration's 0.9055 AP was measured on the folds also used to choose it, so it is a model-selection result. Performance on the unlabeled replay set awaits the reviewers' labels. The part I am least confident about is generalization across suspicious accounts. Six accounts contribute 583 of the 646 positives, so the result may depend on the account behaviors represented in validation. Score calibration and an operational alert threshold would also require validation.
 
 ### Retraining
 
@@ -109,19 +155,21 @@ Place `sessions_train.csv` in the repository root. Use these commands on macOS o
 
 ```sh
 .venv/bin/python -m session_risk.split
-.venv/bin/python -m session_risk.train
+.venv/bin/python -m session_risk.train --config artifacts/model_config.json
 ```
 
 The equivalent commands in Windows PowerShell use the interpreter under `Scripts`.
 
 ```powershell
 .\.venv\Scripts\python.exe -m session_risk.split
-.\.venv\Scripts\python.exe -m session_risk.train
+.\.venv\Scripts\python.exe -m session_risk.train --config artifacts/model_config.json
 ```
 
 The shared CSV loader validates IDs, duplicate sessions, and binary labels. The splitter reports the fold allocation counts. Training reports each fold's average precision, refits on all 15,368 labeled sessions, and saves `artifacts/session_risk.joblib`. It reloads a temporary artifact to verify matching probabilities before replacing the final model. Replay loads that pipeline once at startup and performs a scoring check before opening either output.
 
 Run `make report` to regenerate the evaluation report and figures. This installs the additional pinned dependencies in `requirements-evaluation.txt`, reruns validation, and refits the final model. Override the labeled input using `make report TRAIN_INPUT="../review-data/sessions_train.csv"`. The replay environment uses `requirements.txt`.
+
+Run `make experiments` to repeat all controlled comparisons and configuration selection. The input override is `TRAIN_INPUT`, as for reporting. `artifacts/model_config.json` records the selected feature and class-weight settings. The training CLI uses the original baseline when `--config` is omitted. Experiment predictions remain local under `outputs/experiments/`, and published experiment folders contain summaries and figures.
 
 ## Architecture
 
@@ -185,4 +233,4 @@ At 100× the volume, first measure arrival rate and inference throughput, then b
 
 Production would require input checkpoints, durable scored output, retry policies, model version tracking and rollback, and alerts for queue depth, latency, rejection rate, feature drift, and labeled performance.
 
-Follow-up experiments include balanced class weights, sensor count versus per-sensor details, app major version, missing-value indicators, and log transforms. These comparisons are pending. Docker packaging is also a follow-up after the verified virtual environment setup.
+The initial comparisons of balanced class weights, sensor detail, app major version, and missing-value indicators are complete. Log transforms and validation on additional accounts remain follow-up work. Docker packaging remains an optional follow-up.

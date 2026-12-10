@@ -1,0 +1,130 @@
+{
+  "selected": "without_major_version",
+  "selection_rule": {
+    "minimum_mean_ap_gain": 0.005,
+    "minimum_improved_folds": 3
+  },
+  "input_sha256": "2cb1b464d706010b75d61e134142b4140bd9797a2f221c13231a9257a070d853",
+  "fold_allocation_sha256": "ae4632805dff59d03e70ee6faa4c3ad429231581a7662ffaa77895ed2e9fc42f",
+  "cv_fits": 25,
+  "configurations": {
+    "baseline": {
+      "include_major_version": true,
+      "include_sensor_details": true,
+      "add_missing_indicators": false,
+      "class_weight": null
+    },
+    "without_major_version": {
+      "include_major_version": false,
+      "include_sensor_details": true,
+      "add_missing_indicators": false,
+      "class_weight": null
+    },
+    "sensor_count_only": {
+      "include_major_version": true,
+      "include_sensor_details": false,
+      "add_missing_indicators": false,
+      "class_weight": null
+    },
+    "balanced_class_weights": {
+      "include_major_version": true,
+      "include_sensor_details": true,
+      "add_missing_indicators": false,
+      "class_weight": "balanced"
+    },
+    "numeric_missing_indicators": {
+      "include_major_version": true,
+      "include_sensor_details": true,
+      "add_missing_indicators": true,
+      "class_weight": null
+    }
+  },
+  "comparisons": {
+    "baseline": {
+      "mean_ap": 0.893242326082748,
+      "ap_std": 0.051398791927480474,
+      "mean_ap_gain": 0.0,
+      "improved_folds": 0,
+      "qualifies": false,
+      "fold_ap_deltas": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mean_roc_auc": 0.9846590004515896,
+      "mean_brier_score": 0.010689029913271895,
+      "mean_log_loss": 0.04258254777076733
+    },
+    "without_major_version": {
+      "mean_ap": 0.9055289801767025,
+      "ap_std": 0.04348305027246802,
+      "mean_ap_gain": 0.012286654093954463,
+      "improved_folds": 4,
+      "qualifies": true,
+      "fold_ap_deltas": [
+        0.038248039586731175,
+        0.0016394731304142374,
+        0.023936426248664766,
+        -0.003083362700577408,
+        0.0006926942045388795
+      ],
+      "mean_roc_auc": 0.9859981357756815,
+      "mean_brier_score": 0.009712559956151706,
+      "mean_log_loss": 0.039108901357079624
+    },
+    "sensor_count_only": {
+      "mean_ap": 0.8594455511321089,
+      "ap_std": 0.07060292415600086,
+      "mean_ap_gain": -0.03379677495063915,
+      "improved_folds": 0,
+      "qualifies": false,
+      "fold_ap_deltas": [
+        -0.07085832473504106,
+        -0.013274756540332389,
+        -0.057172164737910314,
+        -0.00026719081360204733,
+        -0.02741143792631029
+      ],
+      "mean_roc_auc": 0.9768365581599001,
+      "mean_brier_score": 0.012427479659215328,
+      "mean_log_loss": 0.05049666630759907
+    },
+    "balanced_class_weights": {
+      "mean_ap": 0.8877981681135324,
+      "ap_std": 0.04742246802494495,
+      "mean_ap_gain": -0.005444157969215602,
+      "improved_folds": 1,
+      "qualifies": false,
+      "fold_ap_deltas": [
+        0.015813702680023356,
+        -0.0039918587490376245,
+        -0.009898773843842301,
+        -0.005776720151622339,
+        -0.023367139781598545
+      ],
+      "mean_roc_auc": 0.9840406382548019,
+      "mean_brier_score": 0.03255690077511768,
+      "mean_log_loss": 0.11740058103217736
+    },
+    "numeric_missing_indicators": {
+      "mean_ap": 0.896697199389641,
+      "ap_std": 0.048794002436333805,
+      "mean_ap_gain": 0.0034548733068929804,
+      "improved_folds": 5,
+      "qualifies": false,
+      "fold_ap_deltas": [
+        0.002901078001578905,
+        0.001298796229345922,
+        0.0091000984444356,
+        0.003925523498404915,
+        4.887036069933792e-05
+      ],
+      "mean_roc_auc": 0.9849107802258656,
+      "mean_brier_score": 0.010418795140834857,
+      "mean_log_loss": 0.04173469053786013
+    }
+  },
+  "inference": "Model-selection results on reused validation folds; future accounts require independent evaluation."
+}

@@ -3,13 +3,13 @@
   "accounts": 140,
   "positives": 646,
   "positive_rate": 0.0420353982300885,
-  "mean_fold_average_precision": 0.893242326082748,
-  "fold_average_precision_sample_std": 0.051398791927480474,
+  "mean_fold_average_precision": 0.9055289801767025,
+  "fold_average_precision_sample_std": 0.04348305027246802,
   "pooled_held_out": {
-    "average_precision": 0.895467903667855,
-    "roc_auc": 0.9852439620912322,
-    "brier_score": 0.010736536511497646,
-    "log_loss": 0.042743359755599064
+    "average_precision": 0.9094589878493303,
+    "roc_auc": 0.9867838533178162,
+    "brier_score": 0.009746847578690218,
+    "log_loss": 0.039217845723209466
   },
   "folds": [
     {
@@ -19,10 +19,10 @@
       "validation_accounts": 29,
       "positive_sessions": 173,
       "positive_rate": 0.054903205331640746,
-      "average_precision": 0.8595030132255008,
-      "roc_auc": 0.9840914296362147,
-      "brier_score": 0.01807350229263961,
-      "log_loss": 0.0648898134694452
+      "average_precision": 0.897751052812232,
+      "roc_auc": 0.9898290740963598,
+      "brier_score": 0.015469543068725151,
+      "log_loss": 0.05421253011520254
     },
     {
       "fold": 2,
@@ -31,10 +31,10 @@
       "validation_accounts": 28,
       "positive_sessions": 134,
       "positive_rate": 0.04346415828738242,
-      "average_precision": 0.9603011530172415,
-      "roc_auc": 0.9922133989260209,
-      "brier_score": 0.0054938970603448135,
-      "log_loss": 0.024538643677526773
+      "average_precision": 0.9619406261476557,
+      "roc_auc": 0.9922842552243867,
+      "brier_score": 0.005020535950942412,
+      "log_loss": 0.0233508445254755
     },
     {
       "fold": 3,
@@ -43,10 +43,10 @@
       "validation_accounts": 28,
       "positive_sessions": 117,
       "positive_rate": 0.03811074918566775,
-      "average_precision": 0.8475343173041251,
-      "roc_auc": 0.9703589859363648,
-      "brier_score": 0.012580492428640807,
-      "log_loss": 0.05323542532327449
+      "average_precision": 0.8714707435527899,
+      "roc_auc": 0.9712938602203757,
+      "brier_score": 0.010656534218386804,
+      "log_loss": 0.0476603366260421
     },
     {
       "fold": 4,
@@ -55,10 +55,10 @@
       "validation_accounts": 28,
       "positive_sessions": 101,
       "positive_rate": 0.03294194390084801,
-      "average_precision": 0.8622468149136605,
-      "roc_auc": 0.9847060591387975,
-      "brier_score": 0.009301649308600094,
-      "log_loss": 0.04001007122872763
+      "average_precision": 0.8591634522130831,
+      "roc_auc": 0.9839947907100997,
+      "brier_score": 0.009373878493063656,
+      "log_loss": 0.040390273563133273
     },
     {
       "fold": 5,
@@ -67,10 +67,10 @@
       "validation_accounts": 27,
       "positive_sessions": 121,
       "positive_rate": 0.04036024016010674,
-      "average_precision": 0.9366263319532122,
-      "roc_auc": 0.99192512862055,
-      "brier_score": 0.007995608476134149,
-      "log_loss": 0.03023878515486255
+      "average_precision": 0.9373190261577511,
+      "roc_auc": 0.9925886986271858,
+      "brier_score": 0.008042308049640503,
+      "log_loss": 0.029930521955544707
     }
   ],
   "evaluation": {
@@ -84,8 +84,10 @@
     "C": 1.0,
     "solver": "lbfgs",
     "max_iter": 1000,
-    "class_weight": null,
-    "include_major_version": true
+    "include_major_version": false,
+    "include_sensor_details": true,
+    "add_missing_indicators": false,
+    "class_weight": null
   },
   "runtime": {
     "python": "3.11.16",

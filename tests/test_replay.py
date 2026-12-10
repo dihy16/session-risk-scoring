@@ -2,7 +2,7 @@ import csv
 import json
 import unittest
 from contextlib import nullcontext
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from queue import Queue
 from threading import Event, Semaphore, Thread, enumerate as active_threads
@@ -39,10 +39,16 @@ class FixedModel:
         return np.array([[0.75, 0.25]] * len(sessions))
 
 
-def run_fixture(source, scored, rejected, *, queue_size=1):
+def run_fixture(source, scored, rejected, *, queue_size=1, close_outputs=False):
     files = dict(zip((PATHS[0], PATHS[2], PATHS[3]), (source, scored, rejected)))
+
+    def open_file(path, *args, **kwargs):
+        if close_outputs and path != PATHS[0]:
+            return files[path]
+        return nullcontext(files[path])
+
     with (
-        patch.object(Path, "open", autospec=True, side_effect=lambda path, *a, **kw: nullcontext(files[path])),
+        patch.object(Path, "open", autospec=True, side_effect=open_file),
         patch.object(replay, "_load_model", return_value=(FixedModel(), 1)),
     ):
         return replay.run_replay(*PATHS, queue_size=queue_size)
@@ -162,3 +168,70 @@ class ReplayTests(unittest.TestCase):
             stop.set()
             producer.join(timeout=2)
         self.assertFalse(producer.is_alive())
+
+
+class ReplayFailureTests(unittest.TestCase):
+    def assert_producer_stopped(self):
+        self.assertFalse(any(thread.name == "session-risk-producer" for thread in active_threads()))
+
+    def test_input_read_error_preserves_prior_scores_and_stops_the_producer(self):
+        class FailingInput(StringIO):
+            calls = 0
+
+            def readline(self, *args, **kwargs):
+                self.calls += 1
+                if self.calls == 4:
+                    raise OSError("input read failed")
+                return super().readline(*args, **kwargs)
+
+        source = FailingInput(make_stream({}, {}, {}).getvalue())
+        scored = StringIO()
+        with self.assertRaisesRegex(RuntimeError, "Cannot read stream CSV: input read failed") as caught:
+            run_fixture(source, scored, StringIO())
+        self.assertIsInstance(caught.exception.__cause__, OSError)
+        self.assertEqual(scored.getvalue().splitlines(), ["session_id,risk_score", "s1,0.25", "s2,0.25"])
+        self.assert_producer_stopped()
+
+    def test_dead_letter_write_failure_stops_the_producer(self):
+        class FailingDeadLetter(StringIO):
+            def write(self, value):
+                raise OSError("dead-letter disk full")
+
+        scored = StringIO()
+        with (
+            patch.object(replay.ReplayStats, "log") as log,
+            self.assertRaisesRegex(OSError, "dead-letter disk full"),
+        ):
+            run_fixture(make_stream({"event_ts": ""}, {}, {}), scored, FailingDeadLetter())
+        log.assert_not_called()
+        self.assertEqual(scored.getvalue(), "session_id,risk_score\n")
+        self.assert_producer_stopped()
+
+    def test_final_output_flush_failures_propagate_without_reporting_success(self):
+        class FailingFlush(TextIOWrapper):
+            fail_flush = True
+            flush_attempted = False
+
+            def flush(self):
+                self.flush_attempted = True
+                if self.fail_flush:
+                    raise OSError("final flush failed")
+                return super().flush()
+
+        for sink in ("scores", "dead-letter"):
+            with self.subTest(sink=sink):
+                output = FailingFlush(BytesIO(), encoding="utf-8")
+                scored = output if sink == "scores" else StringIO()
+                rejected = output if sink == "dead-letter" else StringIO()
+                try:
+                    with (
+                        patch.object(replay.ReplayStats, "log") as log,
+                        self.assertRaisesRegex(OSError, "final flush failed"),
+                    ):
+                        run_fixture(make_stream({}, {}), scored, rejected, close_outputs=True)
+                    self.assertTrue(output.flush_attempted)
+                    log.assert_not_called()
+                    self.assert_producer_stopped()
+                finally:
+                    output.fail_flush = False
+                    output.close()

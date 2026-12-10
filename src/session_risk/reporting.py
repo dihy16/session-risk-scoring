@@ -35,7 +35,8 @@ def save_evaluation_report(
     scores: np.ndarray,
     folds: np.ndarray,
     output: Path,
-) -> None:
+    *, model_settings: dict | None = None, prediction_dir: Path | None = None,
+) -> dict:
     """Write a reproducible summary using one held-out prediction per session."""
     import matplotlib
 
@@ -76,8 +77,7 @@ def save_evaluation_report(
         "folds": fold_metrics,
         "evaluation": {"splitter": "StratifiedGroupKFold", "n_splits": len(fold_metrics),
                        "shuffle": False, "group": "account_id"},
-        "model": {"type": "LogisticRegression", "C": 1.0, "solver": "lbfgs",
-                  "max_iter": 1000, "class_weight": None, "include_major_version": True},
+        "model": model_settings or {},
         "runtime": {"python": platform.python_version(), **{
             name: version(name) for name in ("numpy", "scikit-learn", "matplotlib")
         }},
@@ -89,7 +89,9 @@ def save_evaluation_report(
         writer = csv.DictWriter(file, fieldnames=list(fold_metrics[0]))
         writer.writeheader()
         writer.writerows(fold_metrics)
-    with (output / "oof_predictions.csv").open("w", encoding="utf-8", newline="") as file:
+    prediction_dir = output if prediction_dir is None else prediction_dir
+    prediction_dir.mkdir(parents=True, exist_ok=True)
+    with (prediction_dir / "oof_predictions.csv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(("session_id", "account_id", "label", "validation_fold", "risk_score"))
         writer.writerows(zip((row["session_id"] for row in sessions), account_ids, labels, folds, scores))
@@ -145,7 +147,13 @@ L2-regularized logistic regression reached mean fold average precision of **{sum
 
 The labeled dataset has {len(target):,} sessions from {summary['accounts']} accounts, including {summary['positives']} positives ({target.mean():.2%}). Every session receives one held-out prediction from a model trained on other accounts. All preprocessing, including imputation, scaling, and categorical encoding, is fitted on that fold's training sessions. StratifiedGroupKFold uses five folds with shuffling disabled and preserves the observed class balance as closely as account boundaries permit.
 
-Each model uses C=1.0, lbfgs, max_iter=1000, default class weights, app major version, and per-sensor statistics. The final deployment pipeline is subsequently refit on all labeled sessions. The metrics and figures here use the held-out predictions. Replay labels are unavailable.
+The metrics and figures use held-out predictions. The deployment artifact is fitted separately on all labeled sessions using the selected configuration. Replay labels are unavailable.
+
+The recorded model settings are shown below.
+
+```json
+{json.dumps(summary['model'], indent=2)}
+```
 
 ## Results
 
@@ -165,14 +173,15 @@ Pooled held-out AP is **{pooled_ap:.4f}**, calculated across all sessions' held-
 
 ## Interpretation and limitations
 
-This evaluation targets new accounts from the same synthetic data distribution. The {largest_positive_accounts} accounts with the most positive sessions contribute {concentrated_positives} of the {summary['positives']} positives, making generalization to other suspicious accounts the largest uncertainty. In the supplied dataset, app major version is constant within an account and could capture account composition. Its removal and balanced class weighting remain follow-up experiments.
+This evaluation targets new accounts from the same synthetic data distribution. The {largest_positive_accounts} accounts with the most positive sessions contribute {concentrated_positives} of the {summary['positives']} positives, making generalization to other suspicious accounts the largest uncertainty. In the supplied dataset, app major version is constant within an account and could capture account composition. Model choices informed by these folds should be interpreted as model-selection results. Future accounts would provide an independent evaluation.
 
 The report uses probability scores without choosing an alert threshold. A confusion matrix, precision at a chosen review budget, and calibration assessment need an operational decision rule and further validation. Fold dispersion also reflects different positive prevalences and account behaviors.
 
 ## Reproduce and inspect
 
-Run `make report` after `make setup`, with the supplied training CSV at the repository root. Use `make report TRAIN_INPUT="../review-data/sessions_train.csv"` for another location. This installs the pinned evaluation dependencies, reruns grouped validation, saves these reports, and refits the final artifact.
+Run `make experiments` to repeat the controlled comparisons and configuration selection. Run `make report` to regenerate the selected model's evaluation. Both commands accept `TRAIN_INPUT="../review-data/sessions_train.csv"` and require the supplied labeled CSV. They install the pinned evaluation dependencies and refit the final artifact.
 
-`fold_metrics.csv` stores the fold statistics, and `metrics.json` includes the summary, model settings, and runtime versions. Running `make report` also generates a local, Git-ignored `oof_predictions.csv` with each session's label, account, validation fold, and held-out risk score for independent checks.
+`fold_metrics.csv` stores the fold statistics, and `metrics.json` includes the summary, model settings, and runtime versions. Per-session held-out predictions are generated locally and excluded from publication. Experiment predictions are saved under the Git-ignored `outputs/experiments/` directory.
 """
     (output / "evaluation.md").write_text(report, encoding="utf-8")
+    return summary

@@ -33,14 +33,18 @@ RAW_FEATURE_FIELDS = (
 )
 APP_MAJOR_VERSION = re.compile(r"\bgcapp(?:\s*[/\-]\s*|\s+v\s*)(\d+)\.\d+\.\d+\b", re.IGNORECASE)
 
-NUMERIC_FEATURES = (
+BASE_NUMERIC_FEATURES = (
     *RAW_NUMERIC_FIELDS, "utc_hour_sin", "utc_hour_cos", "sensor_count", "permission_count",
+)
+NUMERIC_FEATURES = (
+    *BASE_NUMERIC_FEATURES,
     *(f"sensor_{name}_{stat}" for name in SENSORS for stat in SENSOR_STATS),
 )
 PRESENCE_FEATURES = (
     *(f"sensor_{name}_present" for name in SENSORS),
     *(f"permission_{name}_present" for name in PERMISSIONS),
 )
+MISSING_INDICATOR_FIELDS = ("sensor_consistency", "battery_level")
 
 
 def _text(value: str | None) -> str | None:
@@ -90,13 +94,16 @@ def _permissions(value: str | None) -> set[str] | None:
 
 
 def extract_session_features(
-    session: Session, *, include_major_version: bool = False
+    session: Session, *, include_major_version: bool = False, add_missing_indicators: bool = False,
 ) -> dict[str, float | int | str | None]:
     """Extract model inputs while preserving missing numbers and categories."""
     features: dict[str, float | int | str | None] = {
         field: parse_number(session.get(field)) for field in RAW_NUMERIC_FIELDS
     }
     features.update({field: _text(session.get(field)) for field in RAW_CATEGORIES})
+    if add_missing_indicators:
+        for field in MISSING_INDICATOR_FIELDS:
+            features[f"{field}_missing"] = int(not isfinite(features[field]))
 
     timestamp = parse_utc_timestamp(session.get("event_ts"))
     angle = tau * timestamp.hour / 24 if timestamp is not None else nan
@@ -129,11 +136,14 @@ def extract_session_features(
 
 
 def _feature_matrix(
-    sessions: Iterable[Session], *, columns: tuple[str, ...], include_major_version: bool
+    sessions: Iterable[Session], *, columns: tuple[str, ...], include_major_version: bool,
+    add_missing_indicators: bool = False,
 ) -> np.ndarray:
     rows = []
     for session in sessions:
-        features = extract_session_features(session, include_major_version=include_major_version)
+        features = extract_session_features(
+            session, include_major_version=include_major_version, add_missing_indicators=add_missing_indicators,
+        )
         rows.append([features[column] for column in columns])
     return np.asarray(rows, dtype=object).reshape(len(rows), len(columns))
 
@@ -142,18 +152,28 @@ def _feature_names(transformer: FunctionTransformer, _input_features: object) ->
     return transformer.kw_args["columns"]
 
 
-def build_preprocessor(*, include_major_version: bool = False) -> Pipeline:
+def build_preprocessor(
+    *, include_major_version: bool = False, include_sensor_details: bool = True,
+    add_missing_indicators: bool = False,
+) -> Pipeline:
     """Build an unfitted transformer that learns fill values from its training rows."""
     categories = (*RAW_CATEGORIES, "utc_weekday")
     if include_major_version:
         categories += ("app_major_version",)
-    columns = (*NUMERIC_FEATURES, *PRESENCE_FEATURES, *categories)
-    numeric_end = len(NUMERIC_FEATURES)
-    presence_end = numeric_end + len(PRESENCE_FEATURES)
+    numeric_features = NUMERIC_FEATURES if include_sensor_details else BASE_NUMERIC_FEATURES
+    presence_features = PRESENCE_FEATURES
+    if not include_sensor_details:
+        presence_features = tuple(f"permission_{name}_present" for name in PERMISSIONS)
+    if add_missing_indicators:
+        presence_features += tuple(f"{field}_missing" for field in MISSING_INDICATOR_FIELDS)
+    columns = (*numeric_features, *presence_features, *categories)
+    numeric_end = len(numeric_features)
+    presence_end = numeric_end + len(presence_features)
 
     extract = FunctionTransformer(
         _feature_matrix,
-        kw_args={"columns": columns, "include_major_version": include_major_version},
+        kw_args={"columns": columns, "include_major_version": include_major_version,
+                 "add_missing_indicators": add_missing_indicators},
         feature_names_out=_feature_names,
     )
     as_float = FunctionTransformer(np.asarray, kw_args={"dtype": float}, feature_names_out="one-to-one")
