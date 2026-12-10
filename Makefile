@@ -9,7 +9,7 @@ PYTHON ?= python3.11
 VENV_PYTHON := .venv/bin/python
 endif
 
-.PHONY: setup test replay verify report experiments sensor-analysis history-analysis
+.PHONY: setup test replay verify report experiments sensor-analysis history-analysis telemetry-analysis string-ablation
 
 setup:
 	"$(PYTHON)" -m venv .venv
@@ -39,3 +39,11 @@ sensor-analysis:
 history-analysis:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
 	"$(VENV_PYTHON)" -m session_risk.history_analysis --input "$(TRAIN_INPUT)"
+
+telemetry-analysis:
+	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
+	"$(VENV_PYTHON)" -m session_risk.history_analysis --input "$(TRAIN_INPUT)" --telemetry --output reports/telemetry
+
+string-ablation:
+	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
+	"$(VENV_PYTHON)" -m session_risk.string_ablation --input "$(TRAIN_INPUT)"

@@ -45,7 +45,8 @@ class FoldEvaluation:
     validation_folds: np.ndarray
 
 
-def build_model(config: ModelConfig = ModelConfig()) -> Pipeline:
+def build_model(config: ModelConfig = ModelConfig(), *, extra_numeric_features: tuple[str, ...] = (),
+                structured_only: bool = False) -> Pipeline:
     """Use the same preprocessing and classifier for each fold and the final fit."""
     return Pipeline([
         ("preprocess", build_preprocessor(
@@ -53,6 +54,8 @@ def build_model(config: ModelConfig = ModelConfig()) -> Pipeline:
             include_sensor_details=config.include_sensor_details,
             add_missing_indicators=config.add_missing_indicators,
             include_sensor_count=config.include_sensor_count,
+            extra_numeric_features=extra_numeric_features,
+            structured_only=structured_only,
         )),
         ("classifier", LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000,
                                           class_weight=config.class_weight)),
@@ -71,6 +74,8 @@ def collect_fold_predictions(
     sessions: Sequence[Session], labels: Sequence[int], account_ids: Sequence[str],
     *, config: ModelConfig = ModelConfig(),
     split_indices: Sequence[tuple[list[int], list[int]]] | None = None,
+    extra_numeric_features: tuple[str, ...] = (),
+    structured_only: bool = False,
 ) -> FoldEvaluation:
     """Fit fresh pipelines using a fixed allocation and return held-out scores."""
     if split_indices is None:
@@ -85,7 +90,7 @@ def collect_fold_predictions(
             raise ValueError(f"Fold {fold} shares training and validation accounts.")
         if validation_folds[val_indices].any():
             raise ValueError("A session was allocated to validation more than once.")
-        model = build_model(config)
+        model = build_model(config, extra_numeric_features=extra_numeric_features, structured_only=structured_only)
         with warnings.catch_warnings():
             warnings.simplefilter("error", ConvergenceWarning)
             model.fit([sessions[index] for index in train_indices], [labels[index] for index in train_indices])

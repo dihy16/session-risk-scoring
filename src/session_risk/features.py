@@ -137,13 +137,14 @@ def extract_session_features(
 
 def _feature_matrix(
     sessions: Iterable[Session], *, columns: tuple[str, ...], include_major_version: bool,
-    add_missing_indicators: bool = False,
+    add_missing_indicators: bool = False, extra_numeric_features: tuple[str, ...] = (),
 ) -> np.ndarray:
     rows = []
     for session in sessions:
         features = extract_session_features(
             session, include_major_version=include_major_version, add_missing_indicators=add_missing_indicators,
         )
+        features.update({name: parse_number(session.get(name)) for name in extra_numeric_features})
         rows.append([features[column] for column in columns])
     return np.asarray(rows, dtype=object).reshape(len(rows), len(columns))
 
@@ -155,16 +156,27 @@ def _feature_names(transformer: FunctionTransformer, _input_features: object) ->
 def build_preprocessor(
     *, include_major_version: bool = False, include_sensor_details: bool = True,
     add_missing_indicators: bool = False, include_sensor_count: bool = True,
+    extra_numeric_features: tuple[str, ...] = (),
+    structured_only: bool = False,
 ) -> Pipeline:
     """Build an unfitted transformer that learns fill values from its training rows."""
-    categories = (*RAW_CATEGORIES, "utc_weekday")
-    if include_major_version:
+    if structured_only and extra_numeric_features:
+        raise ValueError("Structured-only baseline cannot include additional engineered features.")
+    categories = RAW_CATEGORIES if structured_only else (*RAW_CATEGORIES, "utc_weekday")
+    if include_major_version and not structured_only:
         categories += ("app_major_version",)
     numeric_features = NUMERIC_FEATURES if include_sensor_details else BASE_NUMERIC_FEATURES
     if not include_sensor_count:
         numeric_features = tuple(name for name in numeric_features if name != "sensor_count")
-    presence_features = PRESENCE_FEATURES
-    if not include_sensor_details:
+    if structured_only:
+        numeric_features = RAW_NUMERIC_FIELDS
+    if len(set(extra_numeric_features)) != len(extra_numeric_features) or set(extra_numeric_features) & set(
+        (*NUMERIC_FEATURES, *PRESENCE_FEATURES, *categories)
+    ):
+        raise ValueError("Additional numeric features must be unique and distinct from existing features.")
+    numeric_features = (*numeric_features, *extra_numeric_features)
+    presence_features = () if structured_only else PRESENCE_FEATURES
+    if not include_sensor_details and not structured_only:
         presence_features = tuple(f"permission_{name}_present" for name in PERMISSIONS)
     if add_missing_indicators:
         presence_features += tuple(f"{field}_missing" for field in MISSING_INDICATOR_FIELDS)
@@ -175,7 +187,7 @@ def build_preprocessor(
     extract = FunctionTransformer(
         _feature_matrix,
         kw_args={"columns": columns, "include_major_version": include_major_version,
-                 "add_missing_indicators": add_missing_indicators},
+                 "add_missing_indicators": add_missing_indicators, "extra_numeric_features": extra_numeric_features},
         feature_names_out=_feature_names,
     )
     as_float = FunctionTransformer(np.asarray, kw_args={"dtype": float}, feature_names_out="one-to-one")
@@ -189,7 +201,7 @@ def build_preprocessor(
     ])
     transform = ColumnTransformer([
         ("numeric", numeric, slice(0, numeric_end)),
-        ("presence", presence, slice(numeric_end, presence_end)),
+        ("presence", presence if presence_features else "drop", slice(numeric_end, presence_end)),
         ("categorical", OneHotEncoder(handle_unknown="ignore", sparse_output=False),
          slice(presence_end, len(columns))),
     ])

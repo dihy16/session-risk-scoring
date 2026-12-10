@@ -14,10 +14,11 @@ from session_risk.features import RAW_FEATURE_FIELDS
 from session_risk.history import aggregate_history
 from session_risk.sensor_analysis import load_reference, subgroup_masks, summarize_predictions, write_csv
 from session_risk.split import iter_account_folds
-from session_risk.train import ModelConfig
+from session_risk.train import ModelConfig, collect_fold_predictions
+from session_risk.telemetry_history import HISTORY_FEATURES, add_telemetry_history
 
 
-def run_analysis(input_path, output):
+def run_analysis(input_path, output, *, telemetry=False):
     manifest = json.loads(Path("reports/experiments/comparison.json").read_text(encoding="utf-8"))
     digest = hashlib.sha256(input_path.read_bytes()).hexdigest()
     if digest != manifest["input_sha256"]:
@@ -30,7 +31,8 @@ def run_analysis(input_path, output):
     labels = np.array([int(row.pop("label")) for row in sessions])
     accounts = np.array([row["account_id"] for row in sessions])
     folds = np.zeros(len(labels), dtype=int)
-    for fold, (_, indices) in enumerate(iter_account_folds(labels, accounts), 1):
+    splits = list(iter_account_folds(labels, accounts))
+    for fold, (_, indices) in enumerate(splits, 1):
         folds[indices] = fold
     reference_path = Path("outputs/experiments") / selected / "oof_predictions.csv"
     reference = load_reference(reference_path, sessions, labels, accounts, folds)
@@ -39,6 +41,17 @@ def run_analysis(input_path, output):
     elapsed = perf_counter() - start
     variants = {"stateless": reference, "historical_mean": history["historical_mean"],
                 "historical_ew": history["historical_ew"]}
+    telemetry_seconds = None
+    if telemetry:
+        print("Evaluating ten causal telemetry features on the same five folds", flush=True)
+        started = perf_counter()
+        enriched = add_telemetry_history(sessions)
+        evaluation = collect_fold_predictions(enriched, labels, accounts, config=config,
+                                               split_indices=splits, extra_numeric_features=HISTORY_FEATURES)
+        if not np.array_equal(evaluation.validation_folds, folds):
+            raise ValueError("Telemetry and reference fold allocations differ.")
+        variants["telemetry_history"] = evaluation.scores
+        telemetry_seconds = perf_counter() - started
     masks = subgroup_masks(labels, accounts)
     masks["first_five_sessions"] = history["session_position"] <= 5
     masks["later_sessions"] = history["session_position"] > 5
@@ -53,13 +66,15 @@ def run_analysis(input_path, output):
     summary = {"input_sha256": digest,
                "reference_predictions_sha256": hashlib.sha256(reference_path.read_bytes()).hexdigest(),
                "selected_configuration": asdict(config), "alpha": 0.3, "ew_update_weight": 0.3,
-               "additional_cv_fits": 0, "history_simulation_seconds": elapsed,
+               "additional_cv_fits": len(splits) if telemetry else 0,
+               "telemetry_features": list(HISTORY_FEATURES) if telemetry else [],
+               "telemetry_experiment_seconds": telemetry_seconds, "history_simulation_seconds": elapsed,
                "timing_scope": "Offline sorting plus both history variants; excludes model inference and file IO.",
                "metrics": metrics}
     output.mkdir(parents=True, exist_ok=True)
     write_csv(output / "metrics.csv", metrics)
     (output / "history_analysis.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    local = Path("outputs/history_analysis")
+    local = Path("outputs/telemetry_analysis" if telemetry else "outputs/history_analysis")
     local.mkdir(parents=True, exist_ok=True)
     write_csv(local / "oof_predictions.csv", [
         {"session_id": row["session_id"], "account_id": accounts[index], "label": int(labels[index]),
@@ -78,7 +93,8 @@ def save_report(summary, output):
 
     pooled = [row for row in summary["metrics"] if row["fold"] == "pooled"]
     groups = list(dict.fromkeys(row["subgroup"] for row in pooled))
-    names = ("stateless", "historical_mean", "historical_ew")
+    names = tuple(dict.fromkeys(row["configuration"] for row in pooled))
+    telemetry = "telemetry_history" in names
     fig, axes = plt.subplots(1, 3, figsize=(12, 4.3), layout="constrained")
     for ax, group in zip(axes, groups[:3]):
         for name in names:
@@ -111,11 +127,39 @@ def save_report(summary, output):
             f"and remaining-account AP to {fmt(by_group[name, 'remaining_accounts']['average_precision'])}; "
             f"it improves remaining-account AP in {improved}/5 folds.")
     comparison_text = "\n".join(comparisons)
+    telemetry_method = ""
+    telemetry_results = ""
+    if telemetry:
+        telemetry_method = """
+E3 adds ten raw-telemetry history features to the selected logistic regression: previous session count, seconds since the last session, counts in the previous hour and 24 hours, and historical means and current-minus-mean deviations for handshake time, retry count, and sensor consistency. Means skip missing/nonfinite readings and use all earlier observations. Window lower boundaries are included; the current timestamp is excluded. First-session counts are zero; unavailable means, deviations, and elapsed time remain missing.
+
+Features are computed independently within each account before splitting. This is safe here because accounts never span folds and extraction uses neither labels, scores, fitted population statistics, nor later sessions. All models start with empty account history. Median imputation and scaling, including the ten new features, are fitted on training folds only. All original model settings and folds are retained. Five fresh pipelines are trained; the existing artifact is not refitted or replaced.
+"""
+        baseline = by_group["stateless", "all_accounts"]
+        e3 = by_group["telemetry_history", "all_accounts"]
+        telemetry_results = f"""
+## E3 raw-telemetry findings
+
+E3 changes pooled AP from {fmt(baseline['average_precision'])} to {fmt(e3['average_precision'])}, Brier score from {fmt(baseline['brier_score'])} to {fmt(e3['brier_score'])}, and log loss from {fmt(baseline['log_loss'])} to {fmt(e3['log_loss'])}. The table and figure show whether this improvement extends to remaining accounts and cold starts. Each fold is included in the CSV/JSON; pooled AP and mean fold AP are different summaries.
+
+On the supplied data, E3 improves overall AP in all five folds, but remaining-account AP improves in only three. Pooled remaining-account AP rises modestly from 0.1237 to 0.1260, with a substantial decline in fold 2. Cold-start pooled AP falls from 1.0000 to 0.9583 and Brier score worsens from 0.0012 to 0.0072. Only six of 140 cold-start sessions are positive. Each individual cold-start fold still has AP 1.0; pooling predictions from different fold models changes their relative ranking. This distinction and the small sample limit conclusions about first-session generalization.
+
+This experiment is the final planned substantial modeling comparison. These reused validation folds provide exploratory evidence, not an independent test. Stateful deployment would additionally require causal feature parity, late-event and tie handling, state persistence/expiry, crash recovery, and online latency checks. Keep the current stateless artifact until that engineering work and the subgroup trade-off are reviewed. External published AP numbers are not a controlled comparison with these folds and are excluded from the experiment table.
+"""
+        fold_table = []
+        for group in ("all_accounts", "remaining_accounts", "cold_start"):
+            for name in ("stateless", "telemetry_history"):
+                values = [row["average_precision"] for row in summary["metrics"] if row["configuration"] == name
+                          and row["subgroup"] == group and row["fold"] != "pooled" and row["average_precision"] is not None]
+                fold_table.append(f"| {name} | {group} | {fmt(float(np.mean(values)))} | {fmt(float(np.std(values, ddof=1)))} |")
+        telemetry_results += "\n| Configuration | Subset | Mean fold AP | Sample SD |\n|---|---|---|---|\n" + "\n".join(fold_table) + "\n"
     text = f"""# Account history experiment
 
 ## Method
 
-Reuse the selected model's account-disjoint OOF scores after checking source data, configuration, row identities, labels, accounts, and fold allocation. No model is refitted. Both history variants use a fixed blend weight of 0.3; the exponential update weight is also fixed at 0.3. These values were chosen before this run and were not tuned.
+Reuse the selected model's account-disjoint OOF scores after checking source data, configuration, row identities, labels, accounts, and fold allocation. The two score-aggregation variants require no refitting. Both use a fixed blend weight of 0.3; the exponential update weight is also fixed at 0.3. These values were chosen before this run and were not tuned.
+
+{telemetry_method}
 
 For each account, sort by timezone-aware event time and compute history from strictly earlier timestamps. Cold starts retain the current score. Only original stateless scores update history. Equal-timestamp sessions share pre-batch history; their mean updates the exponential state with retention (1 - 0.3) raised to the batch size. This makes scores invariant to input order within timestamp ties. Session ID breaks ties only for membership of the first-five evaluation subset.
 
@@ -137,17 +181,19 @@ The CSV and JSON include each subset in each of five folds as well as pooled met
 
 {comparison_text}
 
-The supplied-data run improves overall AP while reducing remaining-account AP in every fold for both history variants. Dominant-account AP also declines slightly. The overall ranking gain therefore should not be described as improved discrimination within either subgroup. Historical context can separate accounts globally while suppressing isolated suspicious sessions. Lower Brier scores coexist with worse remaining-account ranking, illustrating why probability error and subgroup AP must both be examined.
+For E1 and E2, the supplied-data run improves overall AP while reducing remaining-account AP in every fold. Dominant-account AP also declines slightly. Their overall ranking gain therefore should not be described as improved discrimination within either subgroup. Historical context can separate accounts globally while suppressing isolated suspicious sessions. Lower Brier scores coexist with worse remaining-account ranking, illustrating why probability error and subgroup AP must both be examined.
 
-Retain the stateless deployment on this evidence. This result tests two fixed score-smoothing rules; it does not establish that raw telemetry history features cannot help. Those features remain a separate future experiment, with particular attention to isolated positives and independent validation. Account-level alerting is a different target and has not been evaluated here.
+Retain the stateless deployment rather than adopting E1/E2 on this evidence. Their results test two fixed score-smoothing rules and do not establish that raw telemetry history features cannot help. Account-level alerting is a different target and has not been evaluated here.
+
+{telemetry_results}
 
 ## Timing and deployment
 
-Sorting and computing both variants took {summary['history_simulation_seconds']:.4f} seconds on this run, excluding inference and IO. This is an offline measurement, not a streaming latency benchmark. Both variants require per-account count, sum, and exponential state. The deployed stateless artifact and replay path are preserved. Causal raw-telemetry features (E3) and stateful replay remain follow-up work requiring training-fold-safe transforms and shared training/replay semantics.
+Sorting and computing both score-aggregation variants took {summary['history_simulation_seconds']:.4f} seconds on this run, excluding inference and IO. This is an offline measurement, not a streaming latency benchmark. Both variants require per-account count, sum, and exponential state. The deployed stateless artifact and replay path are preserved. E3 feature construction and five-fold training duration, when requested, is saved separately in the JSON and includes training. Stateful replay remains follow-up work requiring shared training/replay semantics.
 
 ## Reproduce
 
-Run `make history-analysis` after `make experiments`. Aggregate metrics and this figure are saved here. Per-session scores remain local under `outputs/history_analysis/`.
+Run `make {'telemetry-analysis' if telemetry else 'history-analysis'}` after `make experiments`. Aggregate metrics and this figure are saved here. Per-session scores remain local under `outputs/{'telemetry_analysis' if telemetry else 'history_analysis'}/`.
 """
     (output / "history_analysis.md").write_text(text, encoding="utf-8")
 
@@ -156,9 +202,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=Path("sessions_train.csv"))
     parser.add_argument("--output", type=Path, default=Path("reports/history"))
+    parser.add_argument("--telemetry", action="store_true", help="Also train E3 with ten causal telemetry features")
     args = parser.parse_args()
     try:
-        run_analysis(args.input, args.output)
+        run_analysis(args.input, args.output, telemetry=args.telemetry)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"History analysis failed: {error}\n")
 

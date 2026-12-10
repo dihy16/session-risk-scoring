@@ -1,0 +1,100 @@
+import unittest
+
+import numpy as np
+
+from session_risk.features import build_preprocessor
+from session_risk.telemetry_history import HISTORY_FEATURES, add_telemetry_history
+from session_risk.train import ModelConfig, build_model, collect_fold_predictions
+
+
+def row(identity, time, account="a", handshake="10", retry="1", consistency="0.8"):
+    return {"session_id": identity, "account_id": account, "event_ts": time,
+            "handshake_ms": handshake, "retry_count": retry, "sensor_consistency": consistency}
+
+
+class TelemetryHistoryTests(unittest.TestCase):
+    def test_means_deviations_and_missing_observations_are_hand_calculated(self):
+        source = [row("s1", "2026-01-01T00:00:00Z"),
+                  row("s2", "2026-01-01T01:00:00Z", handshake="", retry="3", consistency="nan"),
+                  row("s3", "2026-01-01T02:00:00Z", handshake="30", retry="4", consistency="0.5")]
+        result = add_telemetry_history(source)
+        self.assertNotIn("history_previous_sessions", source[0])
+        self.assertEqual(result[0]["history_previous_sessions"], 0)
+        self.assertTrue(np.isnan(result[0]["history_mean_handshake_ms"]))
+        self.assertTrue(np.isnan(result[0]["history_seconds_since_last"]))
+        self.assertEqual(result[2]["history_mean_handshake_ms"], 10)
+        self.assertEqual(result[2]["history_deviation_handshake_ms"], 20)
+        self.assertEqual(result[2]["history_mean_retry_count"], 2)
+        self.assertEqual(result[2]["history_deviation_retry_count"], 2)
+        self.assertAlmostEqual(result[2]["history_deviation_sensor_consistency"], -0.3)
+        self.assertEqual(result[2]["history_seconds_since_last"], 3600)
+        self.assertEqual(result[2]["history_previous_sessions"], 2)
+        self.assertTrue(np.isnan(result[1]["history_deviation_handshake_ms"]))
+
+    def test_time_window_boundaries_and_simultaneous_sessions(self):
+        source = [row("s0", "2026-01-01T00:00:00Z"),
+                  row("s1", "2026-01-01T23:00:00Z"),
+                  row("s2", "2026-01-02T00:00:00Z"),
+                  row("s3", "2026-01-02T07:00:00+07:00"),
+                  row("s4", "2026-01-02T00:00:01Z")]
+        result = add_telemetry_history(source)
+        for index in (2, 3):
+            self.assertEqual(result[index]["history_previous_sessions"], 2)
+            self.assertEqual(result[index]["history_sessions_1h"], 1)
+            self.assertEqual(result[index]["history_sessions_24h"], 2)
+        self.assertEqual(result[4]["history_sessions_1h"], 2)
+        self.assertEqual(result[4]["history_sessions_24h"], 3)
+        self.assertEqual(result[4]["history_seconds_since_last"], 1)
+
+    def test_causality_account_isolation_and_input_order(self):
+        source = [row("s1", "2026-01-01T00:00:00Z"), row("s2", "2026-01-01T01:00:00Z")]
+        original = add_telemetry_history(source)
+        extended = source + [row("other", "2026-01-01T00:30:00Z", account="b", handshake="99999"),
+                             row("future", "2026-01-02T00:00:00Z", handshake="99999")]
+        for record in extended:
+            record["label"] = "1"
+            record["risk_score"] = "0.99"
+        changed = add_telemetry_history(extended)
+        permuted = {r["session_id"]: r for r in add_telemetry_history(list(reversed(extended)))}
+        for index in range(2):
+            expected = [original[index][name] for name in HISTORY_FEATURES]
+            np.testing.assert_allclose(expected, [changed[index][name] for name in HISTORY_FEATURES], equal_nan=True)
+            np.testing.assert_allclose(expected, [permuted[source[index]["session_id"]][name] for name in HISTORY_FEATURES], equal_nan=True)
+        self.assertEqual(changed[2]["history_previous_sessions"], 0)
+
+    def test_adds_exactly_ten_scaled_numeric_columns_and_training_only_imputation(self):
+        config = ModelConfig(include_major_version=False)
+        source = add_telemetry_history([
+            row("s1", "2026-01-01T00:00:00Z"), row("s2", "2026-01-01T01:00:00Z"),
+            row("s3", "2026-01-01T02:00:00Z", handshake="30")])
+        baseline = build_model(config).named_steps["preprocess"].fit(source)
+        preprocess = build_model(config, extra_numeric_features=HISTORY_FEATURES).named_steps["preprocess"].fit(source)
+        self.assertEqual(set(preprocess.get_feature_names_out()) - set(baseline.get_feature_names_out()),
+                         {f"numeric__{name}" for name in HISTORY_FEATURES})
+        numeric = preprocess.named_steps["transform"].named_transformers_["numeric"]
+        names = list(preprocess.named_steps["extract"].kw_args["columns"])
+        mean_index = names.index("history_mean_handshake_ms")
+        self.assertEqual(numeric.named_steps["impute"].statistics_[mean_index], 10)
+        statistics = numeric.named_steps["impute"].statistics_.copy()
+        validation = [dict(source[0], history_mean_handshake_ms=999999)]
+        self.assertTrue(np.isfinite(preprocess.transform(validation)).all())
+        np.testing.assert_array_equal(numeric.named_steps["impute"].statistics_, statistics)
+        with self.assertRaises(ValueError):
+            build_preprocessor(extra_numeric_features=("handshake_ms",))
+
+    def test_evaluation_keeps_supplied_account_folds(self):
+        source = [row(f"{account}{index}", f"2026-01-01T0{index}:00:00Z", account=account,
+                      handshake=str(10 + 80 * index)) for account in ("a", "b") for index in range(2)]
+        enriched = add_telemetry_history(source)
+        evaluation = collect_fold_predictions(enriched, [0, 1, 0, 1], ["a", "a", "b", "b"],
+            split_indices=[([2, 3], [0, 1]), ([0, 1], [2, 3])], extra_numeric_features=HISTORY_FEATURES)
+        np.testing.assert_array_equal(evaluation.validation_folds, [1, 1, 2, 2])
+        self.assertTrue(np.isfinite(evaluation.scores).all())
+
+    def test_invalid_timestamp_and_duplicate_ids_fail_explicitly(self):
+        for timestamp in ("bad", "2026-01-01T00:00:00", None):
+            with self.subTest(timestamp=timestamp), self.assertRaises(ValueError):
+                add_telemetry_history([row("s", timestamp)])
+        same = row("s", "2026-01-01T00:00:00Z")
+        with self.assertRaises(ValueError):
+            add_telemetry_history([same, same])
