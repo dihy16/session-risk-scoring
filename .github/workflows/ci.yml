@@ -34,6 +34,23 @@ jobs:
               assert len(list(csv.DictReader(source))) == 3
           assert len([json.loads(line) for line in Path('outputs/rejected.jsonl').read_text().splitlines()]) == 2
           PY
+      - name: Batched replay and metrics
+        run: |
+          .venv/bin/python -m session_risk.replay --input tests/fixtures/stream_smoke.csv \
+            --state outputs/batched.sqlite3 --output outputs/batched-scores.csv \
+            --dead-letter outputs/batched-rejected.jsonl --metrics outputs/batched-metrics.json \
+            --batch-size 16 --batch-wait-ms 100 --max-cached-accounts 1
+          .venv/bin/python -m session_risk.verify --input tests/fixtures/stream_smoke.csv \
+            --output outputs/batched-scores.csv --dead-letter outputs/batched-rejected.jsonl
+          .venv/bin/python - <<'PY'
+          import json
+          from pathlib import Path
+          metrics = json.loads(Path('outputs/batched-metrics.json').read_text())
+          assert (metrics['scored'], metrics['rejected']) == (3, 2)
+          assert metrics['inference_calls'] == 1
+          assert metrics['cache']['peak_cached_accounts'] <= 1
+          assert metrics['export_rows'] == 5
+          PY
 
   docker:
     name: Docker replay and verification
@@ -42,7 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: make docker-build
-      - run: make docker-run INPUT=tests/fixtures/stream_smoke.csv
+      - run: make docker-run INPUT=tests/fixtures/stream_smoke.csv BATCH_SIZE=16
       - run: make docker-verify INPUT=tests/fixtures/stream_smoke.csv
       - name: Assert expected fixture counts inside image
         run: |

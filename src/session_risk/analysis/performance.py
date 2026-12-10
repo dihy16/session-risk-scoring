@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
+from threadpoolctl import threadpool_info
 
 from session_risk.analysis.evaluation import write_csv
 from session_risk.recovery import file_identity
@@ -32,7 +33,7 @@ def source_identity():
 
 
 def run_benchmark(input_path, model_path, output, *, cases=None, repeats=3, warmups=1):
-    cases = cases or {"baseline": {}}
+    cases = cases or {"full_exports_batch_1": {"export_mode": "full", "batch_size": 1}}
     if type(repeats) is not int or repeats < 1 or type(warmups) is not int or warmups < 0:
         raise ValueError("Benchmark repeats must be positive and warmups nonnegative integers.")
     identities = file_identity(input_path), file_identity(model_path)
@@ -64,7 +65,10 @@ def run_benchmark(input_path, model_path, output, *, cases=None, repeats=3, warm
                     rows.append({"case": name, "repeat": iteration + 1, "wall_seconds": wall,
                                  "wall_records_per_second": stats.processed / wall,
                                  "prediction_parity": True, **stats.summary()})
-                print(f"{name} iteration={iteration + 1} wall={wall:.3f}s parity=passed", flush=True)
+                print(f"{name} iteration={iteration + 1} wall={wall:.3f}s parity=passed "
+                      f"model={stats.metrics.timings['model'].total:.3f}s "
+                      f"persistence={stats.metrics.timings['persistence'].total:.3f}s "
+                      f"export={stats.metrics.timings['export'].total:.3f}s", flush=True)
     if identities != (file_identity(input_path), file_identity(model_path)):
         raise ValueError("Input or model changed during the benchmark.")
     summary = []
@@ -84,6 +88,12 @@ def run_benchmark(input_path, model_path, output, *, cases=None, repeats=3, warm
     result = {"input_sha256": identities[0], "model_sha256": identities[1], "source_sha256": source_identity(),
               "runtime": {"python": platform.python_version(), "platform": platform.platform(),
                           "sqlite": sqlite3.sqlite_version, "visible_cpus": os.cpu_count(),
+                          "cpu_quota": Path("/sys/fs/cgroup/cpu.max").read_text().strip()
+                              if Path("/sys/fs/cgroup/cpu.max").exists() else None,
+                          "memory_limit": Path("/sys/fs/cgroup/memory.max").read_text().strip()
+                              if Path("/sys/fs/cgroup/memory.max").exists() else None,
+                          "threadpools": [{key: pool[key] for key in ("internal_api", "num_threads", "version")}
+                                          for pool in threadpool_info()],
                           "openblas_threads": os.environ.get("OPENBLAS_NUM_THREADS"),
                           "omp_threads": os.environ.get("OMP_NUM_THREADS")},
               "settings": {"repeats": repeats, "warmups_per_case": warmups, "shuffle_seed": 42,
@@ -107,9 +117,16 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("reports/performance/baseline"))
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument("--phase", choices=("baseline", "optimized"), default="baseline")
+    parser.add_argument("--batch-sizes", type=int, nargs="+", default=[1, 8, 16, 32, 64])
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
-    run_benchmark(args.input, args.model, args.output, repeats=args.repeats, warmups=args.warmups)
+    if any(size < 1 for size in args.batch_sizes):
+        parser.error("Batch sizes must be positive.")
+    cases = {"full_exports_batch_1": {"export_mode": "full", "batch_size": 1}} if args.phase == "baseline" else {
+        f"incremental_exports_batch_{size}": {"export_mode": "incremental", "batch_size": size}
+        for size in args.batch_sizes}
+    run_benchmark(args.input, args.model, args.output, cases=cases, repeats=args.repeats, warmups=args.warmups)
 
 
 if __name__ == "__main__":

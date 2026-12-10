@@ -9,7 +9,7 @@ from time import perf_counter as monotonic
 # Quarter-octave upper bounds, from one microsecond to roughly 72 minutes.
 # Percentiles are histogram estimates (at most 18.93% bucket rounding).
 BOUNDS = tuple(1e-6 * 2 ** (index / 4) for index in range(129))
-STAGES = ("input_read", "backpressure", "queue_wait", "validation", "history", "model", "feature_preprocessing", "inference",
+STAGES = ("input_read", "backpressure", "queue_wait", "batch_assembly", "validation", "history", "model", "feature_preprocessing", "inference",
           "persistence", "export", "end_to_end", "startup")
 
 

@@ -57,16 +57,21 @@ class TelemetryHistory:
         self.cache_hits = 0
         self.cache_misses = 0
         self.cache_evictions = 0
+        self.batch_hits = 0
         self.peak_cached_accounts = len(self.accounts)
         for account, state in self.accounts.items():
             validate_history_state(account, state)
 
-    def prepare(self, session):
+    def prepare(self, session, *, staged=None):
         account = (session.get("account_id") or "").strip()
         timestamp = parse_utc_timestamp(session.get("event_ts"))
         if not account or timestamp is None:
             raise ValueError("Telemetry history requires an account ID and timezone-aware timestamp.")
-        if account in self.accounts:
+        if staged is not None and account in staged:
+            # Earlier valid rows in the inference batch, never committed-cache mutations.
+            self.batch_hits += 1
+            stored = staged[account]
+        elif account in self.accounts:
             self.cache_hits += 1
             stored = self.accounts[account]
         else:

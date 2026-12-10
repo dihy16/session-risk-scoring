@@ -2,6 +2,7 @@ INPUT ?= stream_sessions.csv
 TRAIN_INPUT ?= sessions_train.csv
 STATE ?= outputs/replay.sqlite3
 IMAGE ?= session-risk:local
+BATCH_SIZE ?= 1
 
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
@@ -11,7 +12,7 @@ PYTHON ?= python3.11
 VENV_PYTHON := .venv/bin/python
 endif
 
-.PHONY: setup test replay verify report experiments sensor-analysis history-analysis telemetry-analysis string-ablation docker-build docker-run docker-verify
+.PHONY: setup test replay verify report experiments sensor-analysis history-analysis telemetry-analysis string-ablation benchmark docker-build docker-run docker-verify
 
 setup:
 	"$(PYTHON)" -m venv .venv
@@ -21,7 +22,7 @@ test:
 	"$(VENV_PYTHON)" -m unittest discover -s tests -v
 
 replay:
-	"$(VENV_PYTHON)" -m session_risk.replay --input "$(INPUT)" --state "$(STATE)"
+	"$(VENV_PYTHON)" -m session_risk.replay --input "$(INPUT)" --state "$(STATE)" --batch-size "$(BATCH_SIZE)"
 
 verify:
 	"$(VENV_PYTHON)" -m session_risk.verify --input "$(INPUT)"
@@ -50,6 +51,9 @@ string-ablation:
 	"$(VENV_PYTHON)" -m pip install -r requirements-evaluation.txt
 	"$(VENV_PYTHON)" -m session_risk.analysis.strings --input "$(TRAIN_INPUT)"
 
+benchmark:
+	"$(VENV_PYTHON)" -m session_risk.analysis.performance --input "$(INPUT)" --phase optimized --output reports/performance/optimized
+
 docker-build:
 	docker build -t "$(IMAGE)" .
 
@@ -59,7 +63,8 @@ docker-run:
 	mkdir -p outputs
 	docker run --rm --user "$$(id -u):$$(id -g)" \
 		--mount "type=bind,source=$$(realpath "$(INPUT)"),target=/app/stream_sessions.csv,readonly" \
-		--mount "type=bind,source=$(CURDIR)/outputs,target=/app/outputs" "$(IMAGE)"
+		--mount "type=bind,source=$(CURDIR)/outputs,target=/app/outputs" \
+		"$(IMAGE)" python -m session_risk.replay --batch-size "$(BATCH_SIZE)"
 
 docker-verify:
 	test -f "$(INPUT)"

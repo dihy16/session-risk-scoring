@@ -39,7 +39,7 @@ class FixedModel:
         return np.array([[0.75, 0.25]] * len(sessions))
 
 
-def run_fixture(source, scored, rejected, *, queue_size=1, close_outputs=False):
+def run_fixture(source, scored, rejected, *, queue_size=1, close_outputs=False, **options):
     files = dict(zip((PATHS[0], PATHS[2], PATHS[3]), (source, scored, rejected)))
 
     def open_file(path, *args, **kwargs):
@@ -51,10 +51,38 @@ def run_fixture(source, scored, rejected, *, queue_size=1, close_outputs=False):
         patch.object(Path, "open", autospec=True, side_effect=open_file),
         patch.object(replay, "_load_model", return_value=(FixedModel(), 1)),
     ):
-        return replay.run_replay(*PATHS, queue_size=queue_size)
+        return replay.run_replay(*PATHS, queue_size=queue_size, **options)
 
 
 class ReplayTests(unittest.TestCase):
+    def test_partial_batch_flushes_without_waiting_for_another_arrival(self):
+        clock = [0.0]
+        class TimedQueue:
+            first = True
+            def get(self, timeout):
+                if self.first:
+                    self.first = False
+                    return replay.Record(2, "row", 0)
+                clock[0] += timeout
+                raise replay.Empty()
+        class LiveProducer:
+            def is_alive(self):
+                return True
+        stats = replay.ReplayStats()
+        with patch.object(replay, "monotonic", side_effect=lambda: clock[0]):
+            batches = replay._batches(TimedQueue(), Semaphore(0), LiveProducer(), stats, 64, 0.01)
+            self.assertEqual([record.raw for record in next(batches)], ["row"])
+            self.assertAlmostEqual(clock[0], 0.01)
+            batches.close()
+
+    def test_invalid_batch_options_fail_before_opening_any_file(self):
+        for options in ({"batch_size": 0}, {"batch_size": True}, {"batch_size": 1.5},
+                        {"batch_wait_ms": -1}, {"batch_wait_ms": float("nan")},
+                        {"batch_wait_ms": float("inf")}):
+            with self.subTest(options=options), patch.object(Path, "open") as file_open, self.assertRaises(ValueError):
+                replay.run_replay(*PATHS, **options)
+            file_open.assert_not_called()
+
     def test_rejects_bad_rows_and_scores_blank_optional_values(self):
         source = make_stream(
             '"unterminated', {},
@@ -154,7 +182,8 @@ class ReplayTests(unittest.TestCase):
         queue = Queue(maxsize=1)
         slots = ObservedSemaphore(1)
         stop = Event()
-        producer = Thread(target=replay._produce, args=(source, queue, slots, stop, 0, replay.ReplayStats()))
+        stats = replay.ReplayStats()
+        producer = Thread(target=replay._produce, args=(source, queue, slots, stop, 0, stats))
         producer.start()
         try:
             self.assertTrue(waiting.wait(timeout=2))
@@ -168,6 +197,8 @@ class ReplayTests(unittest.TestCase):
             stop.set()
             producer.join(timeout=2)
         self.assertFalse(producer.is_alive())
+        self.assertGreaterEqual(stats.producer_blocked, 1)
+        self.assertGreater(stats.metrics.timings["backpressure"].total, 0)
 
 
 class ReplayFailureTests(unittest.TestCase):

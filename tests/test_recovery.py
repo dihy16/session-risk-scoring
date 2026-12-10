@@ -48,14 +48,14 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.state_info(), (7, 1, list(range(2, 8))))
         self.assertFalse(any(thread.name == "session-risk-producer" for thread in active_threads()))
 
-    def crash_process(self, phase, line=3, capacity=1000):
+    def crash_process(self, phase, line=3, capacity=1000, batch_size=1):
         # os._exit bypasses finally/rollback/close so SQLite must recover a real process crash.
         script = r'''
 import os, sys
 from pathlib import Path
 from session_risk import recovery, replay
 source, model, scores, rejected, state = map(Path, sys.argv[1:6])
-phase, target, capacity = sys.argv[6], int(sys.argv[7]), int(sys.argv[8])
+phase, target, capacity, batch_size = sys.argv[6], int(sys.argv[7]), int(sys.argv[8]), int(sys.argv[9])
 original_commit = recovery.ReplayState._commit
 def crash_commit(self):
     current = self.last_line
@@ -66,6 +66,21 @@ def crash_commit(self):
         os._exit(91)
 recovery.ReplayState._commit = crash_commit
 original_replace = recovery.os.replace
+original_sync = recovery.os.fsync
+original_export = recovery.ReplayState.export
+export_line = None
+
+def track_export(self, *args):
+    global export_line
+    export_line = self.last_line
+    return original_export(self, *args)
+recovery.ReplayState.export = track_export
+
+def crash_sync(descriptor):
+    original_sync(descriptor)
+    if phase == "append" and export_line == target:
+        os._exit(91)
+recovery.os.fsync = crash_sync
 def crash_replace(source, destination):
     original_replace(source, destination)
     if phase == "export" and Path(destination) == scores:
@@ -76,12 +91,14 @@ def crash_replace(source, destination):
         if len(rows) > 1 and temporary_rejected.exists() and temporary_rejected.read_text().strip():
             os._exit(91)
 recovery.os.replace = crash_replace
-replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=1, export_every=1,
-                  max_cached_accounts=capacity)
+replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=1,
+                  export_every=2 if phase == "append" else 1,
+                  export_mode="full" if phase == "export" else "incremental", max_cached_accounts=capacity,
+                  batch_size=batch_size, batch_wait_ms=1000)
 '''
         result = subprocess.run(
             [sys.executable, "-c", script, *map(str, (self.input, self.model, self.scores, self.rejected, self.state)),
-             phase, str(line), str(capacity)], capture_output=True, text=True, timeout=30,
+             phase, str(line), str(capacity), str(batch_size)], capture_output=True, text=True, timeout=30,
             env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"),
         )
         self.assertEqual(result.returncode, 91, result.stdout + result.stderr)
@@ -119,6 +136,99 @@ replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=
         self.assert_complete()
         self.assertFalse(recovery.export_temporary(self.scores).exists())
         self.assertFalse(recovery.export_temporary(self.rejected).exists())
+
+    def test_crash_during_incremental_append_is_rebuilt_without_missing_or_duplicate_rows(self):
+        self.crash_process("append", line=3)
+        self.assertEqual(self.state_info(), (3, 0, [2, 3]))
+        self.assertEqual(self.run_replay(export_every=2).resumed, 2)
+        self.assert_complete()
+
+    def test_incremental_export_visits_each_new_row_once_and_skips_duplicate_final_export(self):
+        stats = self.run_replay(export_every=2)
+        self.assertEqual(stats.export_rows, 6)
+        self.assertEqual(stats.metrics.timings["export"].count, 4)  # Startup plus three suffixes.
+        expected = self.scores.read_bytes(), self.rejected.read_bytes()
+        resumed = self.run_replay(export_every=2)
+        self.assertEqual(resumed.export_rows, 6)  # Exactly one startup repair.
+        self.assertEqual(resumed.metrics.timings["export"].count, 1)
+        self.state.unlink()
+        full = self.run_replay(export_every=2, export_mode="full")
+        self.assertEqual(full.export_rows, 18)
+        self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), expected)
+        self.assert_complete()
+
+    def test_batch_sizes_preserve_history_predictions_rejections_and_cache_bounds(self):
+        import numpy as np
+        self.eviction_stream()
+        reference = None
+        for size in (1, 2, 8, 16, 32, 64):
+            with self.subTest(size=size):
+                stats = self.run_replay(batch_size=size, batch_wait_ms=1000, max_cached_accounts=1)
+                with self.scores.open(newline="") as file:
+                    rows = list(csv.DictReader(file))
+                current = [row["session_id"] for row in rows], [float(row["risk_score"]) for row in rows]
+                if reference is None:
+                    reference = current, self.rejected.read_bytes()
+                self.assertEqual(current[0], reference[0][0])
+                np.testing.assert_allclose(current[1], reference[0][1], rtol=1e-7, atol=1e-10)
+                self.assertEqual(self.rejected.read_bytes(), reference[1])
+                self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+                self.assertEqual(stats.peak_cached_accounts, 1)
+                if size >= 8:
+                    self.assertEqual(stats.inference_calls, 1)
+                    self.assertEqual(stats.inferred_rows, 6)
+                    self.assertGreater(stats.batch_history_hits, 0)
+                self.state.unlink()
+
+    def test_batch_inference_failure_commits_no_speculative_history(self):
+        self.eviction_stream()
+        loaded = replay._load_model(self.model)
+        with patch.object(replay, "_load_model", return_value=loaded), \
+                patch.object(replay, "_scores", side_effect=ValueError("inference failed")), \
+                self.assertRaisesRegex(RuntimeError, "inference failed"):
+            self.run_replay(batch_size=8, batch_wait_ms=1000, max_cached_accounts=1)
+        self.assertEqual(self.state_info(), (1, 0, []))
+        with ReplayState(self.state, file_identity(self.input), file_identity(self.model)) as state:
+            self.assertEqual(list(state.iter_histories()), [])
+        self.run_replay(batch_size=16, max_cached_accounts=1)
+        self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+
+    def test_batch_crashes_recover_committed_prefix_and_discard_speculative_suffix(self):
+        self.eviction_stream()
+        for phase in ("before_commit", "after_commit", "append"):
+            with self.subTest(phase=phase):
+                self.crash_process(phase, line=4 if phase != "append" else 3, capacity=1, batch_size=8)
+                self.run_replay(batch_size=16, max_cached_accounts=1, export_every=2)
+                self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (6, 2))
+                with closing(sqlite3.connect(self.state)) as db:
+                    counts = [json.loads(row[0]) for row in db.execute("SELECT state_json FROM account_history")]
+                self.assertEqual(sum(row["count"] + row["pending_count"] for row in counts), 6)
+                self.state.unlink()
+
+    def test_metrics_json_is_aggregate_and_cannot_overwrite_input(self):
+        destination = self.root / "metrics.json"
+        stats = self.run_replay(metrics_path=destination)
+        self.assertEqual(json.loads(destination.read_text()), stats.summary())
+        self.assertNotIn("session_id", destination.read_text())
+        with self.assertRaisesRegex(ValueError, "distinct paths"):
+            self.run_replay(metrics_path=self.input)
+
+    def test_performance_benchmark_excludes_warmups_and_publishes_only_aggregate_results(self):
+        from session_risk.analysis.performance import run_benchmark
+        self.eviction_stream()
+        output = self.root / "performance"
+        cases = {"full_1": {"export_mode": "full", "batch_size": 1},
+                 "delta_8": {"export_mode": "incremental", "batch_size": 8}}
+        with patch.object(replay.LOGGER, "warning"), patch("builtins.print"):
+            result = run_benchmark(self.input, self.model, output, cases=cases, repeats=2, warmups=1)
+        self.assertEqual(len(result["runs"]), 4)
+        self.assertEqual({row["repeat"] for row in result["runs"]}, {1, 2})
+        self.assertEqual(len(result["summary"]), 2)
+        for row in result["summary"]:
+            self.assertEqual((row["scored"], row["rejected"]), (6, 2))
+            self.assertTrue(row["prediction_parity"])
+        self.assertEqual({path.name for path in output.iterdir()}, {"summary.csv", "metrics.json"})
+        self.assertEqual(json.loads((output / "metrics.json").read_text()), result)
 
     def test_completed_resume_only_rebuilds_exports_without_scoring(self):
         self.run_replay()
@@ -216,7 +326,7 @@ replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=
                 raise sqlite3.OperationalError("reloaded account commit failed")
             original(state)
         with patch.object(ReplayState, "_commit", fail_reloaded_account), self.assertRaises(sqlite3.Error):
-            self.run_replay(max_cached_accounts=1)
+            self.run_replay(max_cached_accounts=1, batch_size=8, batch_wait_ms=1000)
         with ReplayState(self.state, file_identity(self.input), file_identity(self.model)) as state:
             self.assertEqual(state.last_line, 3)
             account = state.history("a")
@@ -271,10 +381,12 @@ replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=
                 def qsize(self):
                     return queue.qsize()
             original(source, DuplicateQueue(), slots, stop, interval, stats, start_line)
-        with patch.object(replay, "_produce", duplicate_delivery):
-            stats = self.run_replay()
-        self.assertEqual((stats.scored, stats.rejected), (4, 2))
-        self.assert_complete()
+        for size in (1, 8):
+            with self.subTest(size=size), patch.object(replay, "_produce", duplicate_delivery):
+                stats = self.run_replay(batch_size=size, batch_wait_ms=1000)
+            self.assertEqual((stats.scored, stats.rejected), (4, 2))
+            self.assert_complete()
+            self.state.unlink()
 
     def test_telemetry_state_resumes_in_the_same_transaction_as_scores(self):
         self.assertTrue(replay._load_model(self.model)[0].requires_telemetry_history_)

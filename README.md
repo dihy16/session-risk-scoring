@@ -267,7 +267,7 @@ flowchart TD
     P --> Q[Bounded FIFO queue]
     Q --> V[Record validation]
     V -->|Valid row| H[Prepare prior telemetry through bounded LRU cache]
-    H --> C[Saved preprocessing and model inference]
+    H --> C[Saved preprocessing and optional micro-batch inference]
     V -->|Malformed row| D[SQLite result, optional account state and checkpoint transaction]
     M[session_risk.joblib] -->|Load once at startup| C
     C --> D
@@ -305,7 +305,7 @@ Set a smaller capacity or use `0` for unlimited caching:
 
 Restart begins with an empty cache. Startup still validates persisted histories one at a time and checks their accepted-session total against committed scores; it does not preload all accounts. The capacity can change when resuming the same database, without changing the model or recovery contract. Offline training and `--no-state` replay retain unlimited history because they have no backing store from which to recover evicted accounts. The cache limit is ignored in that mode.
 
-The limit bounds **cached account count, not total memory in bytes**. One busy account's 24-hour timestamp window can still grow, and preparing its next state temporarily copies that history. SQLite retains all account snapshots with no TTL. Batch training and verification also retain their existing memory behavior. Timestamp compaction, retention policy, and byte-level memory budgets remain follow-up work.
+The limit bounds **cached account count, not total memory in bytes**. One busy account's 24-hour timestamp window can still grow, and preparing its next state temporarily copies that history. Optional inference batching also holds candidate snapshots for up to the configured batch size. SQLite retains all account snapshots with no TTL. Batch training and verification also retain their existing memory behavior. Timestamp compaction, retention policy, and byte-level memory budgets remain follow-up work.
 
 The [capacity benchmark](reports/cache/benchmark.md) compares unlimited, 40, 10, 5, and one cached account against the supplied stream, with prediction parity, observed peaks, throughput, and hit rates. To reproduce aggregate results with the virtual environment's interpreter:
 
@@ -325,7 +325,9 @@ On restart, replay validates state identities and checkpoint consistency, scans 
 
 Only accepted sessions enter account history. Sessions earlier than that account's last accepted timestamp are rejected explicitly; globally interleaved accounts are allowed. Equal timestamps do not influence one another. Account state includes pending equal-timestamp observations, all-time finite-reading sums/counts, and timestamps needed for the 24-hour frequency window. Individual snapshots reload from SQLite on demand without replaying prior updates. Accounts currently have no TTL; state retention/expiry is a production follow-up.
 
-CSV and JSONL are derived snapshots. Both refresh at startup, after every 100 newly committed records by default, and at normal EOF. `--export-every 1` refreshes after each record. Exports are built in reserved sibling `.replay-tmp` files, flushed and synchronized, then individually replaced. A crash can leave snapshots behind the database or interrupt replacement between the two files. Restart rebuilds both from SQLite and overwrites incomplete temporary files. The pair is not atomically published together; use exports after successful replay/verification for a consistent completed result. Only one replay should write a given output pair, even when using different state files.
+CSV and JSONL are derived exports. Startup rebuilds both from SQLite through synchronized sibling `.replay-tmp` files and individually replaces them. During processing, the default incremental mode appends only the newly committed suffix after every 100 new records and at EOF if needed. Both files are flushed and synchronized before the process advances its in-memory export watermark. An exact interval boundary does not trigger another identical EOF export. `--export-every 1` publishes after each record; `--export-mode full` retains repeated full rebuilds for comparison.
+
+A crash can leave exports behind the database, interrupt an append, or interrupt replacement between the two files. Restart always rebuilds both from SQLite, overwriting partial temporary files and repairing partial or duplicated suffixes. It never resumes an append based on the existing files' contents. The pair is not atomically published together; use exports after successful replay/verification for a consistent completed result. Only one replay should write a given output pair, even when using different state files.
 
 A database or export failure stops processing with a nonzero exit; it never becomes a dead-letter record. Retrying with the same state retains all committed results and repairs exports. An already completed run rebuilds outputs without processing its sessions again. A new run uses a new `--state` filename. Changes to scoring/validation semantics require a recovery-contract version change before reusing this mechanism.
 
@@ -342,15 +344,52 @@ For the original direct-file mode, use `python -m session_risk.replay --no-state
 | Missing input or invalid CSV header | Exit before opening either output. |
 | Consumer falls behind | Wait for queue capacity before reading another row. |
 | Input, inference, database, or export failure | Stop with a nonzero exit. Durable results survive; rerunning repairs snapshots and resumes uncommitted work. |
-| End of file | Drain the queue, mark processing complete, rebuild and close both exports before reporting success. |
+| End of file | Drain the queue, mark processing complete, publish any remaining committed suffix and close both exports before reporting success. |
 | Process crash | Rerun with the same input, model, and SQLite state. Resume after the committed checkpoint; queued/uncommitted work may be retried. |
 | Changed input/model, incompatible or corrupt state, or another writer using that state | Fail before modifying exports. Use a separate state file for a different run. |
 
 The eight supplied rejections comprise two missing timestamps, two truncated sensor payloads, and four invalid timing or retry values. Replay validates all supplied numeric columns, including fields excluded from modeling. Tests cover imputation reuse, malformed-row isolation, valid rows after failures, producer blocking at capacity, queue draining, startup model failures, and shutdown after a write failure with a full queue.
 
+### Performance metrics
+
+Replay reports p50, p95, and p99 read-to-result latency, producer blocking events, cache activity, and stage totals. Save the complete aggregate measurements using:
+
+```sh
+.venv/bin/python -m session_risk.replay --metrics outputs/replay_metrics.json
+```
+
+Fixed-size timing histograms retain no session-level samples. Percentiles are upper-bucket estimates with at most 18.93% rounding between one microsecond and roughly 72 minutes, clamped to the observed maximum. Overflow uses the maximum and has no relative-error bound. Means, totals, counts, and maxima are measured directly. Empty stages have null percentiles. Counters and timings describe this invocation, with committed/resumed counts reported separately.
+
+Stages cover input reads, queue wait, validation, account history, feature extraction/imputation/scaling/encoding, classifier inference, persistence, exports, startup, and read-to-result latency. `model` includes preprocessing and classifier inference; startup includes the initial export repair. Queue waiting, backpressure, and consumer work overlap across threads, so these totals must not be added together as wall time. Input-read timing includes the EOF read. Read-to-result latency starts after a row is read and ends after its result commits (or a direct-file write); it excludes time blocked before ingestion and later export publication.
+
+Backpressure measures only waits for an unavailable queue slot, excluding intentional `--rate` throttling. JSON includes blocking count, total/percentile wait duration, fraction of processing time blocked, queue capacity, and observed peak utilization. Scoring remains in the ordered consumer, while the producer alone owns input reading.
+
+### Micro-batch inference and benchmarking
+
+Replay defaults to one row per inference call. Opt into larger calls with `make replay BATCH_SIZE=16` or:
+
+```sh
+.venv/bin/python -m session_risk.replay --batch-size 16 --batch-wait-ms 10 --metrics outputs/replay_metrics.json
+```
+
+Collection stops at the requested size, the wait limit after the first row, EOF, or an input error. Partial batches are scored too; low arrival rates can produce smaller calls. The wait limit bounds collection time, not processing latency. `--batch-wait-ms 0` flushes each row immediately.
+
+History preparation follows input order and stages earlier valid telemetry within the batch. It preserves strictly earlier timestamps, equal-timestamp isolation, late-event rejection, and missing readings. The fitted preprocessing and classifier run once for all valid rows. Results still commit individually in source order, together with their corresponding history and checkpoint. The LRU changes only after each successful commit. An inference failure discards the whole uncommitted batch; a storage failure preserves the committed prefix and discards remaining candidates. Restart can use a different batch size with the same model and state.
+
+Metrics report inference call count, rows per largest call, and staged-history reuse separately from committed LRU hits/misses. Queue storage remains bounded independently of the additional batch buffer and candidate snapshots. Direct-file replay supports batching but retains unbounded account history.
+
+The [performance report](reports/performance/benchmark.md) records the controlled baseline, export optimization, and batch-size comparison. Reproduce the full-export reference or the incremental-export trials using:
+
+```sh
+.venv/bin/python -m session_risk.analysis.performance --phase baseline --output reports/performance/baseline
+make benchmark
+```
+
+Each case uses one excluded full-stream warmup and three measured runs, fresh temporary SQLite state, and verification outside timing. Optimized trials compare batch sizes 1, 8, 16, 32, and 64 in shuffled order per round. Run without other workloads, use local storage, and keep CPU/memory/thread settings fixed when comparing results. These commands publish aggregate CSV/JSON only and preserve the maintained report prose.
+
 ## Next steps
 
-At 100× the volume, first measure arrival rate and inference throughput, then benchmark small scoring batches. If throughput or recovery needs exceed one process, use a durable broker with consumers that can scale independently. Preserve ordering where required and use session IDs to support idempotent writes.
+At 100× the volume, remeasure arrival rate, stage timings, queue latency, and storage throughput before increasing batch size or changing transaction boundaries. If throughput or recovery needs exceed one process, use a durable broker with consumers that can scale independently. Preserve per-account ordering and use session IDs to support idempotent writes.
 
 Local checkpoints and durable results are implemented for immutable CSV replay. Production would additionally require resilient shared storage, idempotent downstream delivery, retry policies, model version tracking and rollback, and alerts for queue depth, latency, rejection rate, feature drift, and labeled performance.
 

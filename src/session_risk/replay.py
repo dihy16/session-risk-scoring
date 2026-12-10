@@ -63,6 +63,11 @@ class ReplayStats:
     elapsed_seconds: float = 0.0
     producer_blocked: int = 0
     export_rows: int = 0
+    queue_capacity: int = 0
+    inference_calls: int = 0
+    inferred_rows: int = 0
+    max_inference_rows: int = 0
+    batch_history_hits: int = 0
 
     @property
     def processed(self) -> int:
@@ -89,12 +94,18 @@ class ReplayStats:
                 "throughput_records_per_second": (self.processed - self.resumed) / self.elapsed_seconds
                     if self.elapsed_seconds else 0.0,
                 "peak_queue_depth": self.peak_queue_depth, "producer_blocked": self.producer_blocked,
+                "queue_capacity": self.queue_capacity,
+                "peak_queue_utilization": self.peak_queue_depth / self.queue_capacity if self.queue_capacity else None,
+                "producer_blocked_fraction": self.metrics.timings["backpressure"].total / self.elapsed_seconds
+                    if self.elapsed_seconds else 0.0,
                 "export_rows": self.export_rows,
+                "inference_calls": self.inference_calls, "inferred_rows": self.inferred_rows,
+                "max_inference_rows": self.max_inference_rows, "batch_history_hits": self.batch_history_hits,
                 "cache": {name: getattr(self, name) for name in
                           ("cache_hits", "cache_misses", "cache_evictions", "peak_cached_accounts")},
                 "stages": self.metrics.summary(),
                 "percentiles": "Bounded quarter-octave histogram upper estimates; <=18.93% bucket rounding "
-                               "above 1 microsecond, clamped to observed maximum."}
+                               "from 1 microsecond to 72 minutes; overflow uses observed maximum."}
 
 
 def _scores(model: Pipeline, positive_index: int, sessions, metrics=None):
@@ -214,6 +225,116 @@ def _produce(
             return
 
 
+def _batches(queue, slots, producer, stats, size, wait):
+    """Bound collection by row count and dwell time; flush before EOF/read errors."""
+    records, started = [], None
+    while True:
+        if records and monotonic() >= started + wait:
+            stats.metrics.observe("batch_assembly", monotonic() - started)
+            yield records
+            records, started = [], None
+            continue
+        timeout = min(0.1, max(0, started + wait - monotonic())) if records else 0.1
+        try:
+            item = queue.get(timeout=timeout)
+        except Empty:
+            if records and monotonic() >= started + wait:
+                stats.metrics.observe("batch_assembly", monotonic() - started)
+                yield records
+                records, started = [], None
+            if not producer.is_alive() and queue.empty():
+                raise RuntimeError("The replay producer stopped before signaling end of input.")
+            continue
+        slots.release()
+        if isinstance(item, Record):
+            stats.metrics.observe("queue_wait", monotonic() - item.read_at)
+            if not records:
+                started = monotonic()
+            records.append(item)
+            if len(records) >= size:
+                stats.metrics.observe("batch_assembly", monotonic() - started)
+                yield records
+                records, started = [], None
+            continue
+        if records:
+            stats.metrics.observe("batch_assembly", monotonic() - started)
+            yield records
+        if item is None:
+            return
+        raise RuntimeError(f"Cannot read stream CSV: {item}") from item
+
+
+def _process_batch(records, *, columns, model, positive_index, history, state, stats,
+                   writer, rejected_file, export_every, refresh_exports, started):
+    prepared, staged, seen = [], {}, {}
+    for item in records:
+        if state is not None:
+            if state.already_committed(item.line_number, item.raw):
+                continue
+            if item.line_number in seen:
+                if seen[item.line_number] != item.raw:
+                    raise ValueError("Conflicting retry within an inference batch.")
+                continue
+            seen[item.line_number] = item.raw
+        with stats.metrics.time("validation"):
+            session, reason = _parse_record(item, columns)
+        identity = session.get("session_id", "").strip()
+        enriched, update = session, None
+        if reason is None and history is not None:
+            try:
+                with stats.metrics.time("history"):
+                    enriched, update = history.prepare(session, staged=staged)
+                staged[update[0]] = update[1]
+            except LateSessionError as error:
+                reason = str(error)
+            finally:
+                stats.cache_hits, stats.cache_misses = history.cache_hits, history.cache_misses
+                stats.batch_history_hits = history.batch_hits
+        prepared.append((item, identity, enriched, reason, update))
+
+    valid = [enriched for _, _, enriched, reason, _ in prepared if reason is None]
+    scores = []
+    if valid:
+        try:
+            with stats.metrics.time("model"):
+                scores = _scores(model, positive_index, valid, stats.metrics)
+        except Exception as error:
+            raise RuntimeError(f"Cannot score CSV batch at line {records[0].line_number}: {error}") from error
+        stats.inference_calls += 1
+        stats.inferred_rows += len(valid)
+        stats.max_inference_rows = max(stats.max_inference_rows, len(valid))
+    probabilities = iter(scores)
+    for item, identity, _, reason, update in prepared:
+        score = next(probabilities) if reason is None else None
+        with stats.metrics.time("persistence"):
+            if state is not None:
+                if not state.save(item.line_number, identity or None, item.raw,
+                                  score=score, reason=reason, history_update=update):
+                    raise RuntimeError("A prepared batch record unexpectedly became committed.")
+            elif reason is None:
+                writer.writerow((identity, score))
+            else:
+                rejected_file.write(json.dumps({"line_number": item.line_number, "session_id": identity or None,
+                                                "reason": reason, "raw_record": item.raw}) + "\n")
+        if reason is not None:
+            stats.rejected += 1
+            LOGGER.warning("Rejected CSV line %d, session %r: %s", item.line_number, identity, reason)
+        else:
+            if history is not None:
+                history.apply(update)
+                stats.cache_evictions = history.cache_evictions
+                stats.peak_cached_accounts = history.peak_cached_accounts
+            stats.scored += 1
+        latency = monotonic() - item.read_at
+        stats.latency_sum += latency
+        stats.latency_max = max(stats.latency_max, latency)
+        stats.metrics.observe("end_to_end", latency)
+        if state is not None and (stats.processed - stats.resumed) % export_every == 0:
+            refresh_exports()
+        if stats.processed % 1000 == 0:
+            stats.log("Progress", monotonic() - started)
+
+
 def run_replay(
     input_path: Path,
     model_path: Path,
@@ -226,6 +347,9 @@ def run_replay(
     export_every: int = 100,
     max_cached_accounts: int = 1000,
     metrics_path: Path | None = None,
+    export_mode: str = "incremental",
+    batch_size: int = 1,
+    batch_wait_ms: float = 10,
 ) -> ReplayStats:
     """Score in order; optional SQLite state resumes and repairs exported outputs."""
     if queue_size < 1:
@@ -237,6 +361,12 @@ def run_replay(
         raise ValueError("Replay rate is too small for the system timer.")
     if export_every < 1:
         raise ValueError("Export interval must be at least 1.")
+    if export_mode not in ("incremental", "full"):
+        raise ValueError("Export mode must be incremental or full.")
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("Batch size must be a positive integer.")
+    if not isfinite(batch_wait_ms) or batch_wait_ms < 0 or batch_wait_ms / 1000 > TIMEOUT_MAX:
+        raise ValueError("Batch wait must be finite, nonnegative, and within the system timer limit.")
     if type(max_cached_accounts) is not int or max_cached_accounts < 0:
         raise ValueError("Maximum cached accounts must be a nonnegative integer (0 means unlimited).")
 
@@ -256,13 +386,23 @@ def run_replay(
     stop = Event()
     queue: Queue[Record | Exception | None] = Queue(maxsize=queue_size)
     slots = Semaphore(queue_size)
-    stats = ReplayStats()
+    stats = ReplayStats(queue_capacity=queue_size)
     with ExitStack() as stack:
         source = stack.enter_context(input_path.open(encoding="utf-8-sig", newline=""))
         columns = _read_header(source)
         state = None
+        writer = rejected_file = None
         history = TelemetryHistory() if uses_telemetry(model) else None
         start_line = 2
+        exported_line = 1
+
+        def refresh_exports(*, rebuild=False):
+            nonlocal exported_line
+            with stats.metrics.time("export"):
+                count = state.export(output_path, dead_letter_path) if rebuild or export_mode == "full" \
+                    else state.export(output_path, dead_letter_path, exported_line)
+            stats.export_rows += count
+            exported_line = state.last_line
         if state_path is not None:
             identities = (file_identity(input_path), file_identity(model_path))
             state = stack.enter_context(ReplayState(state_path, *identities))
@@ -284,9 +424,7 @@ def run_replay(
             for _ in range(state.last_line - 1):
                 if not source.readline():
                     raise ValueError("Input ended before the saved checkpoint.")
-            with stats.metrics.time("export"):
-                state.export(output_path, dead_letter_path)
-            stats.export_rows += stats.processed
+            refresh_exports(rebuild=True)
             LOGGER.info("Recovery state %s: resuming at CSV line %d (%d committed records)",
                         state_path, start_line, stats.resumed)
         else:
@@ -304,77 +442,10 @@ def run_replay(
         )
         producer.start()
         try:
-            while True:
-                try:
-                    item = queue.get(timeout=0.1)
-                except Empty:
-                    if not producer.is_alive() and queue.empty():
-                        raise RuntimeError("The replay producer stopped before signaling end of input.")
-                    continue
-                slots.release()
-                if item is None:
-                    break
-                if isinstance(item, Exception):
-                    raise RuntimeError(f"Cannot read stream CSV: {item}") from item
-                if state is not None and state.already_committed(item.line_number, item.raw):
-                    continue
-                stats.metrics.observe("queue_wait", monotonic() - item.read_at)
-                with stats.metrics.time("validation"):
-                    session, reason = _parse_record(item, columns)
-                session_id = session.get("session_id", "").strip()
-                enriched, update = session, None
-                if reason is None and history is not None:
-                    try:
-                        with stats.metrics.time("history"):
-                            enriched, update = history.prepare(session)
-                    except LateSessionError as error:
-                        reason = str(error)
-                    finally:
-                        stats.cache_hits = history.cache_hits
-                        stats.cache_misses = history.cache_misses
-                if reason is not None:
-                    if state is not None:
-                        with stats.metrics.time("persistence"):
-                            saved = state.save(item.line_number, session_id or None, item.raw, reason=reason)
-                        if not saved:
-                            continue
-                    else:
-                        record = {"line_number": item.line_number, "session_id": session_id or None,
-                                  "reason": reason, "raw_record": item.raw}
-                        with stats.metrics.time("persistence"):
-                            rejected_file.write(json.dumps(record) + "\n")
-                    stats.rejected += 1
-                    LOGGER.warning("Rejected CSV line %d, session %r: %s", item.line_number, session_id, reason)
-                else:
-                    try:
-                        with stats.metrics.time("model"):
-                            score = _score(model, positive_index, enriched, stats.metrics)
-                    except Exception as error:
-                        raise RuntimeError(f"Cannot score CSV line {item.line_number}: {error}") from error
-                    if state is not None:
-                        with stats.metrics.time("persistence"):
-                            saved = state.save(item.line_number, session_id, item.raw, score=score, history_update=update)
-                        if not saved:
-                            continue
-                    else:
-                        with stats.metrics.time("persistence"):
-                            writer.writerow((session_id, score))
-                    if history is not None:
-                        history.apply(update)
-                        stats.cache_evictions = history.cache_evictions
-                        stats.peak_cached_accounts = history.peak_cached_accounts
-                    stats.scored += 1
-
-                latency = monotonic() - item.read_at
-                stats.latency_sum += latency
-                stats.latency_max = max(stats.latency_max, latency)
-                stats.metrics.observe("end_to_end", latency)
-                if state is not None and (stats.processed - stats.resumed) % export_every == 0:
-                    with stats.metrics.time("export"):
-                        state.export(output_path, dead_letter_path)
-                    stats.export_rows += stats.processed
-                if stats.processed % 1000 == 0:
-                    stats.log("Progress", monotonic() - started)
+            for records in _batches(queue, slots, producer, stats, batch_size, batch_wait_ms / 1000):
+                _process_batch(records, columns=columns, model=model, positive_index=positive_index,
+                               history=history, state=state, stats=stats, writer=writer, rejected_file=rejected_file,
+                               export_every=export_every, refresh_exports=refresh_exports, started=started)
         finally:
             stop.set()
             producer.join()
@@ -382,9 +453,8 @@ def run_replay(
             if identities != (file_identity(input_path), file_identity(model_path)):
                 raise ValueError("Input or model changed during replay; do not modify them while a run is active.")
             state.finish()
-            with stats.metrics.time("export"):
-                state.export(output_path, dead_letter_path)
-            stats.export_rows += stats.processed
+            if export_mode == "full" or state.last_line > exported_line:
+                refresh_exports()
 
     stats.elapsed_seconds = monotonic() - started
     if metrics_path is not None:
@@ -418,13 +488,19 @@ def main() -> None:
     parser.add_argument("--max-cached-accounts", type=int, default=1000,
                         help="Durable E3 account cache limit (default: 1000; 0 unlimited; ignored with --no-state)")
     parser.add_argument("--metrics", type=Path, help="Write aggregate stage/latency/backpressure metrics as JSON")
+    parser.add_argument("--export-mode", choices=("incremental", "full"), default="incremental",
+                        help="Append committed suffixes (default) or rebuild each interval for comparison")
+    parser.add_argument("--batch-size", type=int, default=1, help="Maximum inference batch size (default: 1)")
+    parser.add_argument("--batch-wait-ms", type=float, default=10,
+                        help="Maximum collection wait after the first row (default: 10 ms)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         run_replay(args.input, args.model, args.output, args.dead_letter,
                    queue_size=args.queue_size, rate=args.rate,
                    state_path=None if args.no_state else args.state, export_every=args.export_every,
-                   max_cached_accounts=args.max_cached_accounts, metrics_path=args.metrics)
+                   max_cached_accounts=args.max_cached_accounts, metrics_path=args.metrics, export_mode=args.export_mode,
+                   batch_size=args.batch_size, batch_wait_ms=args.batch_wait_ms)
     except (OSError, RuntimeError, ValueError, csv.Error, sqlite3.Error) as error:
         parser.exit(1, f"Replay failed: {error}\n")
     except KeyboardInterrupt:

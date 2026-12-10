@@ -154,8 +154,39 @@ class ReplayState:
         with self.connection:
             self.connection.execute("UPDATE replay_run SET completed=1 WHERE id=1")
 
-    def export(self, output: Path, dead_letter: Path):
-        """Replace each export from committed rows; restart repairs an interrupted pair."""
+    def _write_export_rows(self, scored, rejected, after_line):
+        writer, count = csv.writer(scored, lineterminator="\n"), 0
+        for line, identity, raw, score, reason in self.connection.execute(
+            """SELECT line_number,session_id,raw_record,risk_score,reason FROM results
+               WHERE run_id=? AND line_number>? ORDER BY line_number""", (self.run_id, after_line)
+        ):
+            if reason is None:
+                writer.writerow((identity, score))
+            else:
+                rejected.write(json.dumps({"line_number": line, "session_id": identity,
+                                           "reason": reason, "raw_record": raw}) + "\n")
+            count += 1
+        for file in (scored, rejected):
+            file.flush()
+            os.fsync(file.fileno())
+        return count
+
+    def export(self, output: Path, dead_letter: Path, after_line: int | None = None):
+        """Rebuild on startup; append committed suffixes while this process owns exports.
+
+        The caller advances its in-memory export watermark only after both files
+        sync successfully. An interrupted append is repaired by a full rebuild on
+        restart, never by trusting an export file's length or contents.
+        """
+        if after_line is not None:
+            if type(after_line) is not int or not 1 <= after_line <= self.last_line:
+                raise ValueError("Export watermark must be within the committed input prefix.")
+            # r+ fails if an output disappeared; do not silently recreate a partial export.
+            with output.open("r+", encoding="utf-8", newline="") as scored, \
+                    dead_letter.open("r+", encoding="utf-8", newline="\n") as rejected:
+                scored.seek(0, os.SEEK_END)
+                rejected.seek(0, os.SEEK_END)
+                return self._write_export_rows(scored, rejected, after_line)
         temporary = [export_temporary(path) for path in (output, dead_letter)]
         try:
             for path in (output, dead_letter):
@@ -164,20 +195,10 @@ class ReplayState:
                     temporary[1].open("w", encoding="utf-8", newline="\n") as rejected:
                 writer = csv.writer(scored, lineterminator="\n")
                 writer.writerow(("session_id", "risk_score"))
-                for line, identity, raw, score, reason in self.connection.execute(
-                    "SELECT line_number,session_id,raw_record,risk_score,reason FROM results WHERE run_id=? ORDER BY line_number",
-                    (self.run_id,),
-                ):
-                    if reason is None:
-                        writer.writerow((identity, score))
-                    else:
-                        rejected.write(json.dumps({"line_number": line, "session_id": identity,
-                                                   "reason": reason, "raw_record": raw}) + "\n")
-                for file in (scored, rejected):
-                    file.flush()
-                    os.fsync(file.fileno())
+                count = self._write_export_rows(scored, rejected, 1)
             os.replace(temporary[0], output)
             os.replace(temporary[1], dead_letter)
+            return count
         finally:
             # A hard crash can bypass this; the next export overwrites these reserved files.
             for path in temporary:
