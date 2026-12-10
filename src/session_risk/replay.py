@@ -4,6 +4,8 @@ import argparse
 import csv
 import json
 import logging
+import sqlite3
+from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import combinations
 from math import isfinite
@@ -25,6 +27,7 @@ from session_risk.features import (
     parse_sensor_payload,
     parse_utc_timestamp,
 )
+from session_risk.recovery import ReplayState, export_temporary, file_identity
 
 LOGGER = logging.getLogger(__name__)
 IDENTIFIERS = ("session_id", "account_id")
@@ -47,6 +50,7 @@ class ReplayStats:
     peak_queue_depth: int = 0
     latency_sum: float = 0.0
     latency_max: float = 0.0
+    resumed: int = 0
 
     @property
     def processed(self) -> int:
@@ -55,11 +59,11 @@ class ReplayStats:
     def log(self, phase: str, elapsed: float) -> None:
         LOGGER.info(
             "%s processed=%d scored=%d rejected=%d throughput=%.1f rows/s "
-            "mean_latency=%.2f ms max_latency=%.2f ms peak_queue_depth=%d",
+            "mean_latency=%.2f ms max_latency=%.2f ms peak_queue_depth=%d resumed=%d",
             phase, self.processed, self.scored, self.rejected,
-            self.processed / elapsed if elapsed else 0.0,
-            1000 * self.latency_sum / self.processed if self.processed else 0.0,
-            1000 * self.latency_max, self.peak_queue_depth,
+            (self.processed - self.resumed) / elapsed if elapsed else 0.0,
+            1000 * self.latency_sum / (self.processed - self.resumed) if self.processed > self.resumed else 0.0,
+            1000 * self.latency_max, self.peak_queue_depth, self.resumed,
         )
 
 
@@ -137,8 +141,9 @@ def _produce(
     stop: Event,
     interval: float,
     stats: ReplayStats,
+    start_line: int = 2,
 ) -> None:
-    line_number = 2
+    line_number = start_line
     while not stop.is_set():
         # Reserve space before reading so a full queue actually pauses ingestion.
         if not slots.acquire(timeout=0.05):
@@ -168,8 +173,10 @@ def run_replay(
     *,
     queue_size: int = 256,
     rate: float = 0,
+    state_path: Path | None = None,
+    export_every: int = 100,
 ) -> ReplayStats:
-    """Score a file in order and return counts after both outputs close."""
+    """Score in order; optional SQLite state resumes and repairs exported outputs."""
     if queue_size < 1:
         raise ValueError("Queue size must be at least 1.")
     if not isfinite(rate) or rate < 0:
@@ -177,75 +184,107 @@ def run_replay(
     interval = 1 / rate if rate else 0
     if interval > TIMEOUT_MAX:
         raise ValueError("Replay rate is too small for the system timer.")
+    if export_every < 1:
+        raise ValueError("Export interval must be at least 1.")
 
-    paths = [path.resolve() for path in (input_path, model_path, output_path, dead_letter_path)]
+    files = [input_path, model_path, output_path, dead_letter_path]
+    if state_path is not None:
+        files.extend([state_path, export_temporary(output_path), export_temporary(dead_letter_path),
+                      *(Path(str(state_path) + suffix) for suffix in ("-journal", "-wal", "-shm"))])
+    paths = [path.resolve() for path in files]
     for left, right in combinations(paths, 2):
         if left == right or (left.exists() and right.exists() and left.samefile(right)):
-            raise ValueError("Input, model, scored output, and dead-letter output require distinct paths.")
+            raise ValueError("Input, model, outputs, recovery state and its reserved files require distinct paths.")
 
     model, positive_index = _load_model(model_path)
     stop = Event()
     queue: Queue[Record | Exception | None] = Queue(maxsize=queue_size)
     slots = Semaphore(queue_size)
     stats = ReplayStats()
-    with input_path.open(encoding="utf-8-sig", newline="") as source:
+    with ExitStack() as stack:
+        source = stack.enter_context(input_path.open(encoding="utf-8-sig", newline=""))
         columns = _read_header(source)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            output_path.open("w", encoding="utf-8", newline="") as scored_file,
-            dead_letter_path.open("w", encoding="utf-8", newline="\n") as rejected_file,
-        ):
+        state = None
+        start_line = 2
+        if state_path is not None:
+            identities = (file_identity(input_path), file_identity(model_path))
+            state = stack.enter_context(ReplayState(state_path, *identities))
+            stats.scored, stats.rejected = state.counts()
+            stats.resumed = stats.processed
+            start_line = state.last_line + 1
+            # Physical-line framing permits scanning the prefix without parsing or scoring it.
+            for _ in range(state.last_line - 1):
+                if not source.readline():
+                    raise ValueError("Input ended before the saved checkpoint.")
+            state.export(output_path, dead_letter_path)
+            LOGGER.info("Recovery state %s: resuming at CSV line %d (%d committed records)",
+                        state_path, start_line, stats.resumed)
+        else:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
+            scored_file = stack.enter_context(output_path.open("w", encoding="utf-8", newline=""))
+            rejected_file = stack.enter_context(dead_letter_path.open("w", encoding="utf-8", newline="\n"))
             writer = csv.writer(scored_file, lineterminator="\n")
             writer.writerow(("session_id", "risk_score"))
-            started = monotonic()
-            producer = Thread(
-                target=_produce, args=(source, queue, slots, stop, interval, stats),
-                name="session-risk-producer",
-            )
-            producer.start()
-            try:
-                while True:
-                    try:
-                        item = queue.get(timeout=0.1)
-                    except Empty:
-                        if not producer.is_alive() and queue.empty():
-                            raise RuntimeError("The replay producer stopped before signaling end of input.")
-                        continue
-                    slots.release()
-                    if item is None:
-                        break
-                    if isinstance(item, Exception):
-                        raise RuntimeError(f"Cannot read stream CSV: {item}") from item
+        started = monotonic()
+        producer = Thread(
+            target=_produce, args=(source, queue, slots, stop, interval, stats),
+            kwargs={"start_line": start_line}, name="session-risk-producer",
+        )
+        producer.start()
+        try:
+            while True:
+                try:
+                    item = queue.get(timeout=0.1)
+                except Empty:
+                    if not producer.is_alive() and queue.empty():
+                        raise RuntimeError("The replay producer stopped before signaling end of input.")
+                    continue
+                slots.release()
+                if item is None:
+                    break
+                if isinstance(item, Exception):
+                    raise RuntimeError(f"Cannot read stream CSV: {item}") from item
 
-                    session, reason = _parse_record(item, columns)
-                    session_id = session.get("session_id", "").strip()
-                    if reason is not None:
-                        record = {
-                            "line_number": item.line_number,
-                            "session_id": session_id or None,
-                            "reason": reason,
-                            "raw_record": item.raw,
-                        }
-                        rejected_file.write(json.dumps(record) + "\n")
-                        stats.rejected += 1
-                        LOGGER.warning("Rejected CSV line %d, session %r: %s", item.line_number, session_id, reason)
+                session, reason = _parse_record(item, columns)
+                session_id = session.get("session_id", "").strip()
+                if reason is not None:
+                    if state is not None:
+                        if not state.save(item.line_number, session_id or None, item.raw, reason=reason):
+                            continue
                     else:
-                        try:
-                            score = _score(model, positive_index, session)
-                        except Exception as error:
-                            raise RuntimeError(f"Cannot score CSV line {item.line_number}: {error}") from error
+                        record = {"line_number": item.line_number, "session_id": session_id or None,
+                                  "reason": reason, "raw_record": item.raw}
+                        rejected_file.write(json.dumps(record) + "\n")
+                    stats.rejected += 1
+                    LOGGER.warning("Rejected CSV line %d, session %r: %s", item.line_number, session_id, reason)
+                else:
+                    try:
+                        score = _score(model, positive_index, session)
+                    except Exception as error:
+                        raise RuntimeError(f"Cannot score CSV line {item.line_number}: {error}") from error
+                    if state is not None:
+                        if not state.save(item.line_number, session_id, item.raw, score=score):
+                            continue
+                    else:
                         writer.writerow((session_id, score))
-                        stats.scored += 1
+                    stats.scored += 1
 
-                    latency = monotonic() - item.read_at
-                    stats.latency_sum += latency
-                    stats.latency_max = max(stats.latency_max, latency)
-                    if stats.processed % 1000 == 0:
-                        stats.log("Progress", monotonic() - started)
-            finally:
-                stop.set()
-                producer.join()
+                latency = monotonic() - item.read_at
+                stats.latency_sum += latency
+                stats.latency_max = max(stats.latency_max, latency)
+                if state is not None and (stats.processed - stats.resumed) % export_every == 0:
+                    state.export(output_path, dead_letter_path)
+                if stats.processed % 1000 == 0:
+                    stats.log("Progress", monotonic() - started)
+        finally:
+            stop.set()
+            producer.join()
+        if state is not None:
+            if identities != (file_identity(input_path), file_identity(model_path)):
+                raise ValueError("Input or model changed during replay; do not modify them while a run is active.")
+            state.finish()
+            state.export(output_path, dead_letter_path)
 
     stats.log("Complete", monotonic() - started)
     return stats
@@ -265,15 +304,21 @@ def main() -> None:
                         help="Maximum queued records (default: %(default)s)")
     parser.add_argument("--rate", type=float, default=0,
                         help="Maximum records per second (default: 0, unthrottled)")
+    parser.add_argument("--state", type=Path, default=Path("outputs/replay.sqlite3"),
+                        help="Durable SQLite state; same input/model resumes (default: %(default)s)")
+    parser.add_argument("--no-state", action="store_true", help="Use legacy direct-file replay without crash recovery")
+    parser.add_argument("--export-every", type=int, default=100,
+                        help="Refresh durable-mode exports after this many new records (default: %(default)s)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         run_replay(args.input, args.model, args.output, args.dead_letter,
-                   queue_size=args.queue_size, rate=args.rate)
-    except (OSError, RuntimeError, ValueError, csv.Error) as error:
+                   queue_size=args.queue_size, rate=args.rate,
+                   state_path=None if args.no_state else args.state, export_every=args.export_every)
+    except (OSError, RuntimeError, ValueError, csv.Error, sqlite3.Error) as error:
         parser.exit(1, f"Replay failed: {error}\n")
     except KeyboardInterrupt:
-        parser.exit(130, "Replay interrupted. Output may be partial.\n")
+        parser.exit(130, "Replay interrupted. With recovery enabled, rerun using the same --state to resume and repair exports.\n")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 INPUT ?= stream_sessions.csv
 TRAIN_INPUT ?= sessions_train.csv
+STATE ?= outputs/replay.sqlite3
 
 ifeq ($(OS),Windows_NT)
 PYTHON ?= python
@@ -19,7 +20,7 @@ test:
 	"$(VENV_PYTHON)" -m unittest discover -s tests -v
 
 replay:
-	"$(VENV_PYTHON)" -m session_risk.replay --input "$(INPUT)"
+	"$(VENV_PYTHON)" -m session_risk.replay --input "$(INPUT)" --state "$(STATE)"
 
 verify:
 	"$(VENV_PYTHON)" -m session_risk.verify --input "$(INPUT)"

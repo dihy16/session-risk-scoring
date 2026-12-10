@@ -1,0 +1,279 @@
+import csv
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import unittest
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import enumerate as active_threads
+from unittest.mock import patch
+
+from session_risk import recovery, replay
+from session_risk.recovery import ReplayState, file_identity
+from session_risk.verify import verify_outputs
+from test_replay import make_stream
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.input = self.root / "stream.csv"
+        self.state = self.root / "replay.sqlite3"
+        self.scores = self.root / "scores.csv"
+        self.rejected = self.root / "rejected.jsonl"
+        self.model = Path(__file__).resolve().parents[1] / "artifacts/session_risk.joblib"
+        self.input.write_text(make_stream(
+            {}, {"event_ts": ""}, {}, {"sensor_payload": "broken"},
+            {"battery_level": "", "sensor_consistency": ""}, {"connection_type": "unfamiliar"},
+        ).getvalue(), encoding="utf-8", newline="")
+
+    def run_replay(self, **options):
+        with patch.object(replay.LOGGER, "warning"):
+            return replay.run_replay(self.input, self.model, self.scores, self.rejected,
+                                     state_path=self.state, queue_size=1, **options)
+
+    def state_info(self):
+        with closing(sqlite3.connect(self.state)) as db:
+            checkpoint, complete = db.execute("SELECT last_line,completed FROM replay_run").fetchone()
+            lines = [row[0] for row in db.execute("SELECT line_number FROM results ORDER BY line_number")]
+        return checkpoint, complete, lines
+
+    def assert_complete(self):
+        self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (4, 2))
+        self.assertEqual(self.state_info(), (7, 1, list(range(2, 8))))
+        self.assertFalse(any(thread.name == "session-risk-producer" for thread in active_threads()))
+
+    def crash_process(self, phase, line=3):
+        # os._exit bypasses finally/rollback/close so SQLite must recover a real process crash.
+        script = r'''
+import os, sys
+from pathlib import Path
+from session_risk import recovery, replay
+source, model, scores, rejected, state = map(Path, sys.argv[1:6])
+phase, target = sys.argv[6], int(sys.argv[7])
+original_commit = recovery.ReplayState._commit
+def crash_commit(self):
+    current = self.last_line
+    if current == target and phase == "before_commit":
+        os._exit(91)
+    original_commit(self)
+    if current == target and phase == "after_commit":
+        os._exit(91)
+recovery.ReplayState._commit = crash_commit
+original_replace = recovery.os.replace
+def crash_replace(source, destination):
+    original_replace(source, destination)
+    if phase == "export" and Path(destination) == scores:
+        import csv
+        with scores.open(newline="") as file:
+            rows = list(csv.reader(file))
+        temporary_rejected = recovery.export_temporary(rejected)
+        if len(rows) > 1 and temporary_rejected.exists() and temporary_rejected.read_text().strip():
+            os._exit(91)
+recovery.os.replace = crash_replace
+replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=1, export_every=1)
+'''
+        result = subprocess.run(
+            [sys.executable, "-c", script, *map(str, (self.input, self.model, self.scores, self.rejected, self.state)),
+             phase, str(line)], capture_output=True, text=True, timeout=30,
+            env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"),
+        )
+        self.assertEqual(result.returncode, 91, result.stdout + result.stderr)
+
+    def test_hard_crash_before_commit_rolls_back_score_and_rejection_with_checkpoint(self):
+        for line in (2, 3):
+            with self.subTest(line=line):
+                self.crash_process("before_commit", line)
+                self.assertEqual(self.state_info(), (line - 1, 0, list(range(2, line))))
+                stats = self.run_replay(export_every=1)
+                self.assertEqual(stats.resumed, line - 2)
+                self.assert_complete()
+                self.state.unlink()
+
+    def test_hard_crash_after_commit_resumes_without_reprocessing_committed_rows(self):
+        for line in (2, 3):
+            with self.subTest(line=line):
+                self.crash_process("after_commit", line)
+                self.assertEqual(self.state_info(), (line, 0, list(range(2, line + 1))))
+                original = replay._parse_record
+                with patch.object(replay, "_parse_record", wraps=original) as parse:
+                    stats = self.run_replay()
+                self.assertEqual(stats.resumed, line - 1)
+                self.assertEqual([call.args[0].line_number for call in parse.call_args_list], list(range(line + 1, 8)))
+                self.assert_complete()
+                self.state.unlink()
+
+    def test_crash_between_export_replacements_is_repaired(self):
+        self.crash_process("export")
+        self.assertEqual(self.state_info(), (3, 0, [2, 3]))
+        # Simulate an interrupted or externally damaged derived export as well.
+        self.rejected.write_text('{"incomplete":', encoding="utf-8")
+        stats = self.run_replay()
+        self.assertEqual(stats.resumed, 2)
+        self.assert_complete()
+        self.assertFalse(recovery.export_temporary(self.scores).exists())
+        self.assertFalse(recovery.export_temporary(self.rejected).exists())
+
+    def test_completed_resume_only_rebuilds_exports_without_scoring(self):
+        self.run_replay()
+        self.scores.write_text("partial", encoding="utf-8")
+        self.rejected.unlink()
+        with patch.object(replay, "_parse_record", side_effect=AssertionError("committed record parsed again")):
+            stats = self.run_replay()
+        self.assertEqual((stats.scored, stats.rejected, stats.resumed), (4, 2, 6))
+        self.assert_complete()
+
+    def test_changed_input_is_rejected_before_outputs_are_modified(self):
+        self.run_replay()
+        before = (self.scores.read_bytes(), self.rejected.read_bytes())
+        self.input.write_bytes(self.input.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "identity mismatch"):
+            self.run_replay()
+        self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), before)
+        self.assertEqual(self.state_info(), (7, 1, list(range(2, 8))))
+
+    def test_changed_model_is_rejected_before_outputs_are_modified(self):
+        self.run_replay()
+        before = (self.scores.read_bytes(), self.rejected.read_bytes())
+        changed = self.root / "different-model.joblib"
+        changed.write_bytes(self.model.read_bytes() + b"different artifact bytes")
+        model = replay._load_model(self.model)
+        with patch.object(replay, "_load_model", return_value=model), self.assertRaisesRegex(ValueError, "identity mismatch"):
+            replay.run_replay(self.input, changed, self.scores, self.rejected, state_path=self.state)
+        self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), before)
+
+    def test_identical_retries_deduplicate_but_conflicts_and_gaps_fail(self):
+        with ReplayState(self.state, "input", "model") as state:
+            self.assertTrue(state.save(2, "s1", "raw", score=0.25))
+            self.assertFalse(state.save(2, "s1", "raw", score=0.25))
+            with self.assertRaisesRegex(ValueError, "Conflicting retry"):
+                state.save(2, "s1", "raw", score=0.5)
+            with self.assertRaisesRegex(ValueError, "consecutively"):
+                state.save(4, "s3", "raw", score=0.5)
+            self.assertTrue(state.save(3, None, "bad row", reason="broken"))
+            self.assertFalse(state.save(3, None, "bad row", reason="broken"))
+            self.assertEqual(state.counts(), (1, 1))
+            self.assertEqual(state.last_line, 3)
+
+    def test_duplicate_queue_delivery_does_not_duplicate_results_or_counts(self):
+        original = replay._produce
+        def duplicate_delivery(source, queue, slots, stop, interval, stats, start_line=2):
+            class DuplicateQueue:
+                def put_nowait(self, item):
+                    queue.put_nowait(item)
+                    if isinstance(item, replay.Record):
+                        # Respect the same bounded-slot contract for the duplicate delivery.
+                        while not stop.is_set():
+                            if slots.acquire(timeout=0.05):
+                                queue.put_nowait(item)
+                                break
+                def qsize(self):
+                    return queue.qsize()
+            original(source, DuplicateQueue(), slots, stop, interval, stats, start_line)
+        with patch.object(replay, "_produce", duplicate_delivery):
+            stats = self.run_replay()
+        self.assertEqual((stats.scored, stats.rejected), (4, 2))
+        self.assert_complete()
+
+    def test_database_commit_failure_rolls_back_and_stops_producer(self):
+        with patch.object(ReplayState, "_commit", side_effect=sqlite3.OperationalError("disk full")), \
+                patch.object(replay.ReplayStats, "log") as log, self.assertRaisesRegex(sqlite3.Error, "disk full"):
+            self.run_replay()
+        log.assert_not_called()
+        self.assertEqual(self.state_info(), (1, 0, []))
+        self.assertFalse(any(thread.name == "session-risk-producer" for thread in active_threads()))
+        self.run_replay()
+        self.assert_complete()
+
+    def test_final_export_failure_keeps_all_committed_results_for_retry(self):
+        original = ReplayState.export
+        calls = 0
+        def fail_final(state, *args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("export failed")
+            return original(state, *args)
+        with patch.object(ReplayState, "export", fail_final), patch.object(replay.ReplayStats, "log") as log, \
+                self.assertRaisesRegex(OSError, "export failed"):
+            self.run_replay(export_every=100)
+        log.assert_not_called()
+        self.assertEqual(self.state_info(), (7, 1, list(range(2, 8))))
+        self.assertEqual(self.run_replay().resumed, 6)
+        self.assert_complete()
+
+    def test_database_is_exclusively_owned_until_replay_releases_it(self):
+        with ReplayState(self.state, "input", "model"):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                ReplayState(self.state, "input", "model")
+        with ReplayState(self.state, "input", "model") as state:
+            self.assertEqual(state.last_line, 1)
+
+    def test_export_fsync_failure_preserves_database_and_is_repaired(self):
+        original = recovery.os.fsync
+        calls = 0
+        def fail_final_flush(descriptor):
+            nonlocal calls
+            calls += 1
+            if calls == 3:  # Two startup snapshot files precede the final snapshot.
+                raise OSError("snapshot fsync failed")
+            return original(descriptor)
+        with patch.object(recovery.os, "fsync", fail_final_flush), \
+                self.assertRaisesRegex(OSError, "fsync failed"):
+            self.run_replay(export_every=100)
+        self.assertEqual(self.state_info(), (7, 1, list(range(2, 8))))
+        self.assertEqual(self.run_replay().resumed, 6)
+        self.assert_complete()
+
+    def test_inconsistent_checkpoint_fails_before_export(self):
+        self.run_replay()
+        before = self.scores.read_bytes(), self.rejected.read_bytes()
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("DELETE FROM results WHERE line_number=3")
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "checkpoint.*inconsistent"):
+            self.run_replay()
+        self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), before)
+
+    def test_cli_defaults_to_durable_state_and_reuses_it(self):
+        arguments = [sys.executable, "-m", "session_risk.replay", "--input", str(self.input),
+                     "--model", str(self.model), "--output", str(self.scores), "--dead-letter", str(self.rejected)]
+        for expected in ("resumed=0", "resumed=6"):
+            result = subprocess.run(arguments, cwd=self.root, capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1"))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(expected, result.stderr)
+        self.assertTrue((self.root / "outputs/replay.sqlite3").exists())
+        self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (4, 2))
+
+    def test_corrupt_state_and_reserved_path_collisions_leave_outputs_untouched(self):
+        self.scores.write_text("keep", encoding="utf-8")
+        self.state.write_text("not sqlite", encoding="utf-8")
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.run_replay()
+        self.assertEqual(self.scores.read_text(), "keep")
+        with self.assertRaisesRegex(ValueError, "distinct paths"):
+            replay.run_replay(self.input, self.model, self.scores, self.rejected,
+                              state_path=recovery.export_temporary(self.scores))
+        self.assertEqual(self.scores.read_text(), "keep")
+
+    def test_header_only_input_is_complete_and_resumable(self):
+        self.input.write_text(make_stream().getvalue(), encoding="utf-8", newline="")
+        self.assertEqual(self.run_replay().processed, 0)
+        self.assertEqual(self.run_replay().resumed, 0)
+        self.assertEqual(self.state_info(), (1, 1, []))
+        self.assertEqual(verify_outputs(self.input, self.model, self.scores, self.rejected), (0, 0))
+
+    def test_identity_is_content_based_and_independent_of_filename(self):
+        self.run_replay()
+        moved = self.root / "same-contents.csv"
+        moved.write_bytes(self.input.read_bytes())
+        self.assertEqual(file_identity(moved), file_identity(self.input))
+        stats = replay.run_replay(moved, self.model, self.scores, self.rejected, state_path=self.state)
+        self.assertEqual(stats.resumed, 6)
+        self.assert_complete()

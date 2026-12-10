@@ -42,6 +42,8 @@ make verify
 
 `make setup` creates `.venv` and installs the package. `make test` runs the unit and integration tests. `make replay` loads the committed model and processes the supplied stream. `make verify` checks the completed output files against the input and saved model. The CSVs are provided by the reviewer and are Git-ignored.
 
+Replay saves progress in `outputs/replay.sqlite3` using Python's built-in SQLite support. If interrupted, rerun `make replay` with the same input, model, and state file to resume. For a different input/model or an intentional fresh run, choose a new state file with `make replay STATE="outputs/another-run.sqlite3"`. No database service is required.
+
 Reporting tests run when the optional plotting dependencies are installed. To include them, run `python -m pip install -r requirements-evaluation.txt` using the virtual environment's interpreter, then `make test`. The test runner marks them as skipped when those dependencies are absent.
 
 Setup uses `python3.11` on macOS and Linux and `python` on Windows. If Python 3.11 has a different executable name, use `make setup PYTHON=python3`, replacing `python3` as needed. Run all commands from the repository root. Make invokes the virtual environment's interpreter directly.
@@ -61,6 +63,7 @@ The supplied 4,430 sessions produce the following outputs.
 |---|---|
 | `outputs/scores.csv` | 4,422 rows with `session_id` and `risk_score` |
 | `outputs/rejected.jsonl` | Eight JSON records with `line_number`, `session_id` when available, `reason`, and `raw_record` |
+| `outputs/replay.sqlite3` | Authoritative committed results, input/model identities, and the processing checkpoint |
 
 The risk score is the model's class-1 probability in `[0, 1]`, with larger values indicating greater suspicion. Replay emits scores directly without applying a classification threshold. Logs go to standard error, including warnings for rejected rows and a final count of `processed=4430 scored=4422 rejected=8`.
 
@@ -82,17 +85,19 @@ Streaming and batch predictions match (rtol=1e-7, atol=1e-10)
 All acceptance checks passed.
 ```
 
-Each successful run closes both output files before reporting completion. A rerun replaces them. Setup and full replay were previously verified in fresh local clones on Windows and Ubuntu WSL with isolated virtual environments and the input CSV outside the checkout. The earlier Windows verification also confirmed that a missing model preserved existing output files.
+Each successful run closes both output files before reporting completion. With recovery enabled, reruns rebuild these exports from committed SQLite results and process only uncommitted records. Setup and full replay were previously verified in fresh local clones on Windows and Ubuntu WSL with isolated virtual environments and the input CSV outside the checkout. The earlier Windows verification also confirmed that a missing model preserved existing output files.
 
 ### Latest verification results
 
-The latest Windows regression run on 2026-12-10 used the refactored working tree based on revision `bad472b`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **60 tests passed**, with no skips. The preceding dependency check reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, cached-prediction provenance, preservation of maintained Markdown, replay failure handling, and output acceptance checks.
+The latest Windows regression run on 2026-12-10 used the recovery implementation based on revision `a511304`, Python 3.11.16, the existing project virtual environment, and the optional evaluation dependencies. All **77 tests passed**, with no skips. The preceding dependency check reported no broken requirements. Tests cover data validation, account-disjoint folds, feature extraction and imputation, causal account history, experiment configurations, report consistency, cached-prediction provenance, preservation of maintained Markdown, replay failure handling, output acceptance checks, and SQLite crash recovery. Recovery tests use hard subprocess exits before/after commits and between export replacements, plus storage/export failures, changed input/model identities, deduplication, and completed-run resume.
 
 Full replay on the same revision processed **4,430 records**, producing **4,422 scores and eight rejections**. Output verification passed complete record accounting, unique session IDs, input order, finite scores in `[0, 1]`, matching dead-letter records and reasons, and agreement with saved-model batch predictions (`rtol=1e-7`, `atol=1e-10`). This confirms pipeline execution and output correctness; the unlabeled stream cannot establish model accuracy.
 
+Full-data recovery verification forced a hard process exit after 1,000 committed records. Restart resumed at CSV line 1,002 and finished with 4,430 unique stored source lines, 4,422 scores, and eight rejections. Export verification and batch parity passed. A further completed-run restart reported `resumed=4430` and rebuilt exports without processing its sessions again. The model artifact was unchanged.
+
 The analysis refactor was also checked by rerunning all 40 cross-validation fits across configuration selection, sensor ablation, telemetry history, and string-feature ablation, plus the score-history calculation. Numerical results matched the published summaries; maintained Markdown, published reports, and the deployed model artifact were preserved. Validation outputs were written separately under the local `outputs/` directory.
 
-The clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and an earlier revision with 15 tests. That run passed setup, all 15 tests, dependency checks, full replay, and output verification. The latest 60-test implementation has not yet been verified in a fresh Linux environment, and automated CI remains pending.
+The clean Ubuntu 24.04.3 WSL verification used Python 3.11.15 and an earlier revision with 15 tests. That run passed setup, all 15 tests, dependency checks, full replay, and output verification. The latest 77-test implementation has not yet been verified in a fresh Linux environment, and automated CI remains pending.
 
 ## Assumptions and decisions
 
@@ -171,7 +176,7 @@ Run `make history-analysis` after `make experiments` to reproduce the comparison
 
 The [raw telemetry history experiment (E3)](reports/telemetry/history_analysis.md) adds ten causal numeric features covering prior session count, time since last session, one-hour/24-hour frequency, and historical means and deviations for handshake time, retries, and sensor consistency. Five fresh pipelines use the same folds and model settings, with fold-fitted imputation and scaling. Overall pooled AP rises to 0.9442; remaining-account AP rises slightly to 0.1260, improving in three of five folds. Cold-start AP drops from 1.0000 to 0.9583 across just six positives, and cold-start probability errors worsen. Overall Brier score improves from 0.0097 to 0.0067. These exploratory gains warrant further validation before adding state to deployment.
 
-Reproduce E0–E3 together with `make telemetry-analysis` after `make experiments`. Aggregate reports and figures are saved under `reports/telemetry/`; per-session outputs remain local under `outputs/telemetry_analysis/`. The deployed artifact and replay remain stateless. This completes the planned substantial modeling experiments; remaining work focuses on reproducibility and engineering quality, with stateful replay and account-level alerts deferred.
+Reproduce E0–E3 together with `make telemetry-analysis` after `make experiments`. Aggregate reports and figures are saved under `reports/telemetry/`; per-session outputs remain local under `outputs/telemetry_analysis/`. The deployed model retains stateless scoring. Recovery persists processing progress and results; it does not add account-history features to inference. This completes the planned substantial modeling experiments; remaining work focuses on reproducibility and engineering quality, with account-history inference and account-level alerts deferred.
 
 The [structured-only baseline](reports/string_ablation/comparison.md) tests the combined value of the retained string-derived features. Removing all features derived from the four string columns lowers pooled AP from 0.9095 to 0.8693 overall and from 0.1237 to 0.0533 on remaining accounts. The selected model wins in all five folds within each of the three account subgroups; Brier score and log loss also improve. This supports retaining the current feature engineering. App version is already excluded from the selected model, so the comparison adds no evidence for retaining it. Reproduce with `make string-ablation` after `make experiments`; aggregate reports are under `reports/string_ablation/` and per-session predictions stay local under `outputs/string_ablation/`.
 
@@ -203,7 +208,7 @@ Markdown files under `reports/` contain maintained explanations of the recorded 
 
 Training and replay are separate CLI entry points connected by the saved model artifact. Training fits feature preprocessing and logistic regression together. Replay loads that fitted pipeline and reuses its transformations for inference.
 
-The package root contains data loading, feature extraction, splitting, training, replay, and verification. Offline experiments live under `session_risk.analysis`: `evaluation` supplies shared metrics, reference validation, and numerical exports; `experiments` compares model settings; `history` contains both causal history methods and their runner; `sensors` and `strings` handle their respective ablations. Existing Make targets invoke these modules. Replay uses the core package without importing plotting code.
+The package root contains data loading, feature extraction, splitting, training, replay, recovery, and verification. Offline experiments live under `session_risk.analysis`: `evaluation` supplies shared metrics, reference validation, and numerical exports; `experiments` compares model settings; `history` contains both causal history methods and their runner; `sensors` and `strings` handle their respective ablations. Existing Make targets invoke these modules. Replay uses the core package without importing plotting code.
 
 ### Offline training
 
@@ -223,9 +228,13 @@ flowchart TD
     P --> Q[Bounded FIFO queue]
     Q --> V[Record validation]
     V -->|Valid row| C[Saved preprocessing and model inference]
-    V -->|Malformed row| R[rejected.jsonl]
+    V -->|Malformed row| D[SQLite result and checkpoint transaction]
     M[session_risk.joblib] -->|Load once at startup| C
-    C --> S[scores.csv]
+    C --> D
+    D --> E[Rebuild committed snapshots]
+    E --> S[scores.csv]
+    E --> R[rejected.jsonl]
+    D -->|Resume next uncommitted line| P
 ```
 
 The producer thread and consumer run in one Python process using the standard library's CSV reader, queue, and logging facilities. This keeps installation small and makes backpressure, ordering, and failure handling easy to exercise through a local replay. The model runs in the main thread, and the producer waits for capacity when the bounded FIFO queue fills. Scoring throughput is limited by one consumer.
@@ -238,9 +247,23 @@ The following macOS or Linux command caps ingestion at 50 records per second wit
 .venv/bin/python -m session_risk.replay --queue-size 1 --rate 50
 ```
 
-On Windows, use `.\.venv\Scripts\python.exe` as the interpreter. `--rate` caps ingestion in records per second and defaults to `0` for unthrottled replay. `--queue-size` defaults to `256`. The CLI also exposes `--input`, `--model`, `--output`, and `--dead-letter` for paths relative to the working directory. Run `python -m session_risk.replay --help` using the virtual environment's interpreter for all options.
+On Windows, use `.\.venv\Scripts\python.exe` as the interpreter. `--rate` caps ingestion in records per second and defaults to `0` for unthrottled replay. `--queue-size` defaults to `256`. The CLI also exposes `--input`, `--model`, `--output`, `--dead-letter`, `--state`, and `--export-every` for paths and export frequency. Run `python -m session_risk.replay --help` using the virtual environment's interpreter for all options.
 
-Progress logs every 1,000 processed records and at completion report scored and rejected counts, throughput, mean and maximum latency from reading a row to writing it, and peak observed queue depth. Writes use normal file buffering, and both outputs are flushed on close.
+Progress logs every 1,000 processed records and at completion report total scored/rejected counts, resumed record count, throughput, latency, and peak queue depth. Throughput and latency describe newly processed records; durable-mode latency runs from reading a row through committing its result.
+
+### Crash recovery and exports
+
+The CLI defaults to SQLite state at `outputs/replay.sqlite3`. The database is bound to SHA-256 hashes of the full input and model artifact, plus a recovery-contract version. A mismatch stops replay before modifying exports. Filenames can change if the bytes are identical. Keep input and model files immutable during replay; their hashes are checked again before marking processing complete.
+
+The ordered consumer commits one score or rejection and its source-line checkpoint in the same transaction. A unique `(run_id, line_number)` key prevents duplicate stored results. Only a consecutive completed line advances the checkpoint. Repeating an identical stored result is harmless; a conflicting retry is an error. SQLite uses a rollback journal and synchronous writes, with one replay owning the state database exclusively until it closes. Store it on a local filesystem supporting SQLite locking and synchronization, and keep its journal with it after a crash. [SQLite atomic commits](https://www.sqlite.org/atomiccommit.html)
+
+On restart, replay validates state identities and checkpoint consistency, scans past committed physical lines without parsing or scoring them, and resumes ingestion at the next line. Hashing and prefix scanning still read the file, so restart is not constant-time. Prefetched work that was not committed may be processed again. This provides **at-least-once processing with deduplicated durable results**, rather than a guarantee that inference executes only once.
+
+CSV and JSONL are derived snapshots. Both refresh at startup, after every 100 newly committed records by default, and at normal EOF. `--export-every 1` refreshes after each record. Exports are built in reserved sibling `.replay-tmp` files, flushed and synchronized, then individually replaced. A crash can leave snapshots behind the database or interrupt replacement between the two files. Restart rebuilds both from SQLite and overwrites incomplete temporary files. The pair is not atomically published together; use exports after successful replay/verification for a consistent completed result. Only one replay should write a given output pair, even when using different state files.
+
+A database or export failure stops processing with a nonzero exit; it never becomes a dead-letter record. Retrying with the same state retains all committed results and repairs exports. An already completed run rebuilds outputs without processing its sessions again. A new run uses a new `--state` filename. Changes to scoring/validation semantics require a recovery-contract version change before reusing this mechanism.
+
+For the original direct-file mode, use `python -m session_risk.replay --no-state` with the virtual environment's interpreter. That mode replaces outputs and restarts from the beginning. The Python `run_replay` API preserves this behavior when `state_path` is omitted; pass a path to enable recovery. Queue backpressure, validation, output schemas, and verification rules are shared by both modes.
 
 | Situation | Behavior |
 |---|---|
@@ -251,9 +274,10 @@ Progress logs every 1,000 processed records and at completion report scored and 
 | Missing or corrupt model | Exit with a clear error before opening either output. |
 | Missing input or invalid CSV header | Exit before opening either output. |
 | Consumer falls behind | Wait for queue capacity before reading another row. |
-| Input, inference, or output failure | Stop the run with a nonzero exit status. A failed run can leave partial files. |
-| End of file | Drain the queue and close both output files before reporting success. |
-| Process crash | Recovery requires rerunning from the beginning. Queued work is lost, and a rerun replaces both output files. |
+| Input, inference, database, or export failure | Stop with a nonzero exit. Durable results survive; rerunning repairs snapshots and resumes uncommitted work. |
+| End of file | Drain the queue, mark processing complete, rebuild and close both exports before reporting success. |
+| Process crash | Rerun with the same input, model, and SQLite state. Resume after the committed checkpoint; queued/uncommitted work may be retried. |
+| Changed input/model, incompatible or corrupt state, or another writer using that state | Fail before modifying exports. Use a separate state file for a different run. |
 
 The eight supplied rejections comprise two missing timestamps, two truncated sensor payloads, and four invalid timing or retry values. Replay validates all supplied numeric columns, including fields excluded from modeling. Tests cover imputation reuse, malformed-row isolation, valid rows after failures, producer blocking at capacity, queue draining, startup model failures, and shutdown after a write failure with a full queue.
 
@@ -261,6 +285,6 @@ The eight supplied rejections comprise two missing timestamps, two truncated sen
 
 At 100× the volume, first measure arrival rate and inference throughput, then benchmark small scoring batches. If throughput or recovery needs exceed one process, use a durable broker with consumers that can scale independently. Preserve ordering where required and use session IDs to support idempotent writes.
 
-Production would require input checkpoints, durable scored output, retry policies, model version tracking and rollback, and alerts for queue depth, latency, rejection rate, feature drift, and labeled performance.
+Local checkpoints and durable results are implemented for immutable CSV replay. Production would additionally require resilient shared storage, idempotent downstream delivery, retry policies, model version tracking and rollback, and alerts for queue depth, latency, rejection rate, feature drift, and labeled performance.
 
 The initial comparisons of balanced class weights, sensor detail, app major version, and missing-value indicators are complete. Log transforms and validation on additional accounts remain follow-up work. Docker packaging remains an optional follow-up.
