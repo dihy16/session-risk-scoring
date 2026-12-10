@@ -2,5 +2,7 @@
   "include_major_version": false,
   "include_sensor_details": true,
   "add_missing_indicators": false,
-  "class_weight": null
+  "class_weight": null,
+  "include_sensor_count": true,
+  "include_telemetry_history": true
 }

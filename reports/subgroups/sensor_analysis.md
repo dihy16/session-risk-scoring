@@ -1,5 +1,7 @@
 # Sensor counts and account concentration
 
+Historical stateless diagnostic. `selected_model` denotes the pre-E3 reference; see the [current evaluation](../evaluation.md) for deployed E3 results. Dataset counts and these controlled sensor comparisons remain unchanged.
+
 ## Descriptive EDA
 
 The six accounts with the most positive sessions define a retrospective subgroup. Every session from those accounts is included. Labels define the analysis groups after the fact and are used only for evaluation.

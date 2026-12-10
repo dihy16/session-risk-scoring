@@ -1,5 +1,7 @@
 # Controlled modeling experiments
 
+This is the historical stateless feature-selection experiment. Its selected configuration is the reference for later analyses, not the current E3 deployment. See the [current evaluation](../evaluation.md).
+
 Selected configuration **without_major_version** using a rule declared before the runs. A candidate qualifies when its mean fold AP improves by at least 0.005 and its AP improves on at least 3 of five folds. Among qualifying candidates, choose the highest mean AP. Keep the baseline when all candidates fall below the rule. The rule is a practical selection tolerance.
 
 All configurations used exactly the same five account-grouped folds, labeled input, logistic regression settings, and validation proportions. The four initial alternatives each changed one choice. Multiple qualifying changes trigger one combined run to check their interaction. Total cross-validation fits were 25.
@@ -41,6 +43,6 @@ For `numeric_missing_indicators`, mean Brier score changed by -0.0003 and mean l
 
 The same folds informed configuration selection and measured the displayed scores. Treat these as model-selection results. The folds have overlapping training data, and their differences provide descriptive evidence. Six accounts contain most positive sessions, so future suspicious accounts remain the largest uncertainty. An operational threshold and review budget remain open decisions.
 
-`comparison.json` records the selection rule, configurations, input hash, fold-allocation hash, and detailed differences. Per-configuration folders contain metrics and figures. Per-session predictions stay local under `outputs/experiments/`. The selected pipeline is fitted on all labeled sessions and saved together with `artifacts/model_config.json` for reproducible retraining.
+`comparison.json` records the selection rule, configurations, input hash, fold-allocation hash, and detailed differences. Per-configuration folders contain metrics and figures. Per-session predictions stay local under `outputs/experiments/`. Reruns fit the selected stateless reference to `outputs/experiments/stateless_model.joblib` with a local configuration file, preserving the deployed E3 artifact/configuration and primary metrics. Use `make report` to refit E3.
 
 Run `make experiments` to repeat the comparisons. Use `TRAIN_INPUT` to override the labeled CSV location. The stream CSV supplies inference records and does not participate in configuration selection.

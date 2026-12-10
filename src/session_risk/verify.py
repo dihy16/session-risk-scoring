@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from session_risk.replay import Record, _load_model, _parse_record, _read_header
+from session_risk.telemetry import LateSessionError, TelemetryHistory, add_telemetry_history, uses_telemetry
 
 
 def verify_outputs(
@@ -19,6 +20,8 @@ def verify_outputs(
 ) -> tuple[int, int]:
     """Return scored and rejected counts after all acceptance checks pass."""
     valid_sessions = []
+    model, positive_index = _load_model(model_path)
+    history = TelemetryHistory() if uses_telemetry(model) else None
     expected_rejections = {}
     seen_ids = set()
     with input_path.open(encoding="utf-8-sig", newline="") as source:
@@ -26,6 +29,12 @@ def verify_outputs(
         for line_number, raw in enumerate(source, start=2):
             record = Record(line_number, raw.rstrip("\r\n"), 0)
             session, reason = _parse_record(record, columns)
+            if reason is None and history is not None:
+                try:
+                    _, update = history.prepare(session)
+                    history.apply(update)
+                except LateSessionError as error:
+                    reason = str(error)
             session_id = session.get("session_id", "").strip()
             if session_id:
                 if session_id in seen_ids:
@@ -73,9 +82,9 @@ def verify_outputs(
     if actual_ids != expected_ids:
         raise ValueError("Scored session IDs do not match valid input records exactly once in file order.")
 
-    model, positive_index = _load_model(model_path)
     if valid_sessions:
-        expected_scores = model.predict_proba(valid_sessions)[:, positive_index]
+        inputs = add_telemetry_history(valid_sessions) if history is not None else valid_sessions
+        expected_scores = model.predict_proba(inputs)[:, positive_index]
         if not np.allclose(scores, expected_scores, rtol=1e-7, atol=1e-10):
             raise ValueError("Streaming scores do not match batch predictions from the saved model.")
     return len(scores), len(actual_rejections)

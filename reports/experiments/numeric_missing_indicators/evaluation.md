@@ -1,5 +1,7 @@
 # Model evaluation
 
+Historical stateless configuration run. The deployed E3 model is described in the [current evaluation](../../evaluation.md); these numerical results remain a record of the earlier controlled comparison.
+
 L2-regularized logistic regression reached mean fold average precision of **0.8967** across 5 account-grouped folds. The sample standard deviation across folds was **0.0488**. This is a descriptive measure of fold variation, with folds sharing overlapping training data.
 
 ## Method

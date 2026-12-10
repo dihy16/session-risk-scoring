@@ -201,7 +201,7 @@ class ReferenceEvaluation:
 
 def load_reference_analysis(
     input_path: Path, *, manifest_path: Path = Path("reports/experiments/comparison.json"),
-    config_path: Path = Path("artifacts/model_config.json"),
+    config_path: Path | None = None,
     prediction_dir: Path = Path("outputs/experiments"),
 ) -> ReferenceEvaluation:
     """Load cached OOF scores only when data, settings, identities and folds agree."""
@@ -209,8 +209,8 @@ def load_reference_analysis(
     if hashlib.sha256(input_path.read_bytes()).hexdigest() != manifest["input_sha256"]:
         raise ValueError("Input differs from the reference experiments. Run make experiments first.")
     selected = manifest["selected"]
-    config = ModelConfig(**json.loads(config_path.read_text(encoding="utf-8")))
-    if config != ModelConfig(**manifest["configurations"][selected]):
+    config = ModelConfig(**manifest["configurations"][selected])
+    if config_path is not None and config != ModelConfig(**json.loads(config_path.read_text(encoding="utf-8"))):
         raise ValueError("Selected configuration differs from the reference experiments.")
     sessions = read_labeled_sessions(input_path, required_fields=RAW_FEATURE_FIELDS)
     labels = np.array([int(row.pop("label")) for row in sessions])

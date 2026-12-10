@@ -1,5 +1,7 @@
 # String-feature ablation
 
+Historical stateless diagnostic. `selected_model` denotes the pre-E3 reference; the [current deployment](../evaluation.md) additionally uses telemetry history. These results isolate string-derived features before that addition.
+
 ## Method
 
 Compare the selected stateless model with a structured-only logistic regression using identical account-grouped folds, classifier settings, training-fold median imputation/scaling, and one-hot encoding. The reference is reused only after checking input hash, configuration, row identities, labels, accounts, and folds. Five additional models are fitted. The deployed artifact is preserved.

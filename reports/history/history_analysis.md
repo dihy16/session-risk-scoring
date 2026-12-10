@@ -44,11 +44,11 @@ The CSV and JSON include each subset in each of five folds as well as pooled met
 
 The supplied-data run improves overall AP while reducing remaining-account AP in every fold for both history variants. Dominant-account AP also declines slightly. The overall ranking gain therefore should not be described as improved discrimination within either subgroup. Historical context can separate accounts globally while suppressing isolated suspicious sessions. Lower Brier scores coexist with worse remaining-account ranking, illustrating why probability error and subgroup AP must both be examined.
 
-Retain the stateless deployment on this evidence. This result tests two fixed score-smoothing rules; it does not establish that raw telemetry history features cannot help. Those features remain a separate future experiment, with particular attention to isolated positives and independent validation. Account-level alerting is a different target and has not been evaluated here.
+E1/E2 score smoothing remains excluded because it hurts isolated-positive ranking. This historical experiment does not rule out useful raw telemetry history. The later E3 experiment is now deployed; see the [current evaluation](../evaluation.md) and [telemetry comparison](../telemetry/history_analysis.md). Account-level alerting is a separate, unevaluated target.
 
 ## Timing and deployment
 
-Sorting and computing both variants took 0.1729 seconds on this run, excluding inference and IO. This is an offline measurement, not a streaming latency benchmark. Both variants require per-account count, sum, and exponential state. The deployed stateless artifact and replay path are preserved. Causal raw-telemetry features (E3) and stateful replay remain follow-up work requiring training-fold-safe transforms and shared training/replay semantics.
+Sorting and computing both variants took 0.1729 seconds on this historical run, excluding inference and IO. This is an offline measurement, not a streaming latency benchmark. The deployed E3 model uses raw telemetry history instead of these score-smoothing rules, with shared feature extraction and transactionally recovered account state.
 
 ## Reproduce
 

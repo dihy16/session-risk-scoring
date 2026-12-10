@@ -1,3 +1,4 @@
+import json
 import unittest
 
 import numpy as np
@@ -5,6 +6,7 @@ import numpy as np
 from session_risk.features import build_preprocessor
 from session_risk.analysis.history import HISTORY_FEATURES, add_telemetry_history
 from session_risk.train import ModelConfig, build_model, collect_fold_predictions
+from session_risk.telemetry import LateSessionError, TelemetryHistory
 
 
 def row(identity, time, account="a", handshake="10", retry="1", consistency="0.8"):
@@ -13,6 +15,52 @@ def row(identity, time, account="a", handshake="10", retry="1", consistency="0.8
 
 
 class TelemetryHistoryTests(unittest.TestCase):
+    def test_incremental_history_matches_batch_across_serialization_and_ties(self):
+        source = [row("s0", "2026-01-01T00:00:00Z"),
+                  row("s1", "2026-01-01T01:00:00Z", handshake="30"),
+                  row("s2", "2026-01-01T08:00:00+07:00", handshake="50"),
+                  row("s3", "2026-01-02T01:00:00Z", handshake="90"),
+                  row("s4", "2026-01-02T01:00:01Z", account="b")]
+        expected = add_telemetry_history(source)
+        history = TelemetryHistory()
+        for index, session in enumerate(source):
+            actual, update = history.prepare(session)
+            np.testing.assert_allclose([actual[name] for name in HISTORY_FEATURES],
+                                       [expected[index][name] for name in HISTORY_FEATURES], equal_nan=True)
+            history.apply(update)
+            history = TelemetryHistory(json.loads(json.dumps(history.accounts, allow_nan=False)))
+
+    def test_preparing_or_rejecting_late_session_does_not_advance_history(self):
+        history = TelemetryHistory()
+        source = row("s", "2026-01-01T01:00:00Z")
+        _, update = history.prepare(source)
+        self.assertEqual(history.accounts, {})
+        history.apply(update)
+        snapshot = json.dumps(history.accounts, sort_keys=True)
+        with self.assertRaises(LateSessionError):
+            history.prepare(row("late", "2026-01-01T00:59:59Z"))
+        self.assertEqual(json.dumps(history.accounts, sort_keys=True), snapshot)
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            TelemetryHistory({"a": {"version": -1}})
+
+    def test_deployment_configuration_requires_explicit_history_and_preserves_folds(self):
+        source = [row(f"{account}{index}", f"2026-01-01T0{index}:00:00Z", account=account)
+                  for account in ("a", "b") for index in range(2)]
+        config = ModelConfig(include_major_version=False, include_telemetry_history=True)
+        model = build_model(config)
+        self.assertTrue(model.requires_telemetry_history_)
+        with self.assertRaisesRegex(ValueError, "Telemetry features are required"):
+            model.fit(source, [0, 1, 0, 1])
+        model.fit(add_telemetry_history(source), [0, 1, 0, 1])
+        with self.assertRaisesRegex(ValueError, "Telemetry features are required"):
+            model.predict_proba(source)
+        evaluation = collect_fold_predictions(source, [0, 1, 0, 1], ["a", "a", "b", "b"], config=config,
+            split_indices=[([2, 3], [0, 1]), ([0, 1], [2, 3])])
+        np.testing.assert_array_equal(evaluation.validation_folds, [1, 1, 2, 2])
+        self.assertTrue(np.isfinite(evaluation.scores).all())
+        with self.assertRaisesRegex(ValueError, "account IDs must match"):
+            collect_fold_predictions(source, [0, 1, 0, 1], ["wrong"] * 4, config=config)
+
     def test_means_deviations_and_missing_observations_are_hand_calculated(self):
         source = [row("s1", "2026-01-01T00:00:00Z"),
                   row("s2", "2026-01-01T01:00:00Z", handshake="", retry="3", consistency="nan"),

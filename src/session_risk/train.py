@@ -21,6 +21,7 @@ from sklearn.pipeline import Pipeline
 from session_risk.data import read_labeled_sessions
 from session_risk.features import RAW_FEATURE_FIELDS, Session, build_preprocessor
 from session_risk.split import iter_account_folds
+from session_risk.telemetry import HISTORY_FEATURES, HISTORY_VERSION, add_telemetry_history
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -29,9 +30,10 @@ class ModelConfig:
     add_missing_indicators: bool = False
     class_weight: str | None = None
     include_sensor_count: bool = True
+    include_telemetry_history: bool = False
 
     def __post_init__(self):
-        for name in ("include_major_version", "include_sensor_details", "add_missing_indicators", "include_sensor_count"):
+        for name in ("include_major_version", "include_sensor_details", "add_missing_indicators", "include_sensor_count", "include_telemetry_history"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a boolean.")
         if self.class_weight not in (None, "balanced"):
@@ -48,7 +50,11 @@ class FoldEvaluation:
 def build_model(config: ModelConfig = ModelConfig(), *, extra_numeric_features: tuple[str, ...] = (),
                 structured_only: bool = False) -> Pipeline:
     """Use the same preprocessing and classifier for each fold and the final fit."""
-    return Pipeline([
+    if config.include_telemetry_history:
+        if structured_only or extra_numeric_features:
+            raise ValueError("Telemetry deployment cannot be combined with a structured-only or custom-feature experiment.")
+        extra_numeric_features = HISTORY_FEATURES
+    model = Pipeline([
         ("preprocess", build_preprocessor(
             include_major_version=config.include_major_version,
             include_sensor_details=config.include_sensor_details,
@@ -56,10 +62,14 @@ def build_model(config: ModelConfig = ModelConfig(), *, extra_numeric_features: 
             include_sensor_count=config.include_sensor_count,
             extra_numeric_features=extra_numeric_features,
             structured_only=structured_only,
+            require_extra_features=config.include_telemetry_history,
         )),
         ("classifier", LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000,
                                           class_weight=config.class_weight)),
     ])
+    model.requires_telemetry_history_ = config.include_telemetry_history
+    model.telemetry_history_version_ = HISTORY_VERSION if config.include_telemetry_history else None
+    return model
 
 
 def model_metadata(config: ModelConfig) -> dict:
@@ -78,6 +88,12 @@ def collect_fold_predictions(
     structured_only: bool = False,
 ) -> FoldEvaluation:
     """Fit fresh pipelines using a fixed allocation and return held-out scores."""
+    if config.include_telemetry_history:
+        if len(sessions) != len(account_ids) or any(
+            (row.get("account_id") or "").strip() != account for row, account in zip(sessions, account_ids)
+        ):
+            raise ValueError("Evaluation account IDs must match the accounts used to build telemetry history.")
+        sessions = add_telemetry_history(sessions)
     if split_indices is None:
         split_indices = list(iter_account_folds(labels, account_ids))
     results = []
@@ -122,6 +138,8 @@ def fit_and_save(
     sessions: Sequence[Session], labels: Sequence[int], output: Path, *, config: ModelConfig = ModelConfig(),
 ) -> None:
     """Fit on all labeled rows and publish the artifact after a round-trip check."""
+    if config.include_telemetry_history:
+        sessions = add_telemetry_history(sessions)
     model = build_model(config).fit(sessions, labels)
     sample = sessions[::max(1, len(sessions) // 32)][:32]
     expected = model.predict_proba(sample)
@@ -147,7 +165,8 @@ def main() -> None:
                         help="Path for the trained pipeline (default: %(default)s)")
     parser.add_argument("--report-dir", type=Path,
                         help="Also save held-out predictions, metrics, and figures")
-    parser.add_argument("--config", type=Path, help="JSON model configuration, otherwise use the original baseline")
+    parser.add_argument("--config", type=Path, default=Path("artifacts/model_config.json"),
+                        help="JSON model configuration (default: deployed configuration)")
     args = parser.parse_args()
 
     try:

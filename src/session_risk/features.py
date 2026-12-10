@@ -138,9 +138,12 @@ def extract_session_features(
 def _feature_matrix(
     sessions: Iterable[Session], *, columns: tuple[str, ...], include_major_version: bool,
     add_missing_indicators: bool = False, extra_numeric_features: tuple[str, ...] = (),
+    require_extra_features: bool = False,
 ) -> np.ndarray:
     rows = []
     for session in sessions:
+        if require_extra_features and any(name not in session for name in extra_numeric_features):
+            raise ValueError("Telemetry features are required; use the shared account-history extractor before scoring.")
         features = extract_session_features(
             session, include_major_version=include_major_version, add_missing_indicators=add_missing_indicators,
         )
@@ -158,6 +161,7 @@ def build_preprocessor(
     add_missing_indicators: bool = False, include_sensor_count: bool = True,
     extra_numeric_features: tuple[str, ...] = (),
     structured_only: bool = False,
+    require_extra_features: bool = False,
 ) -> Pipeline:
     """Build an unfitted transformer that learns fill values from its training rows."""
     if structured_only and extra_numeric_features:
@@ -187,7 +191,8 @@ def build_preprocessor(
     extract = FunctionTransformer(
         _feature_matrix,
         kw_args={"columns": columns, "include_major_version": include_major_version,
-                 "add_missing_indicators": add_missing_indicators, "extra_numeric_features": extra_numeric_features},
+                 "add_missing_indicators": add_missing_indicators, "extra_numeric_features": extra_numeric_features,
+                 "require_extra_features": require_extra_features},
         feature_names_out=_feature_names,
     )
     as_float = FunctionTransformer(np.asarray, kw_args={"dtype": float}, feature_names_out="one-to-one")

@@ -28,6 +28,7 @@ from session_risk.features import (
     parse_utc_timestamp,
 )
 from session_risk.recovery import ReplayState, export_temporary, file_identity
+from session_risk.telemetry import HISTORY_FEATURES, HISTORY_VERSION, LateSessionError, TelemetryHistory, uses_telemetry
 
 LOGGER = logging.getLogger(__name__)
 IDENTIFIERS = ("session_id", "account_id")
@@ -80,7 +81,10 @@ def _load_model(path: Path) -> tuple[Pipeline, int]:
         if not isinstance(model, Pipeline) or set(model.classes_) != {0, 1}:
             raise ValueError("Expected a fitted binary scikit-learn pipeline.")
         positive_index = list(model.classes_).index(1)
-        _score(model, positive_index, {})
+        if uses_telemetry(model) and getattr(model, "telemetry_history_version_", None) != HISTORY_VERSION:
+            raise ValueError("Unsupported telemetry-history feature contract.")
+        probe = dict.fromkeys(HISTORY_FEATURES, float("nan")) if uses_telemetry(model) else {}
+        _score(model, positive_index, probe)
     except Exception as error:
         raise RuntimeError(f"Cannot load a usable model from {path}: {error}") from error
     return model, positive_index
@@ -205,12 +209,17 @@ def run_replay(
         source = stack.enter_context(input_path.open(encoding="utf-8-sig", newline=""))
         columns = _read_header(source)
         state = None
+        history = TelemetryHistory() if uses_telemetry(model) else None
         start_line = 2
         if state_path is not None:
             identities = (file_identity(input_path), file_identity(model_path))
             state = stack.enter_context(ReplayState(state_path, *identities))
             stats.scored, stats.rejected = state.counts()
             stats.resumed = stats.processed
+            if history is not None:
+                history = TelemetryHistory(state.histories())
+                if history.accepted_sessions != stats.scored:
+                    raise ValueError("Account-history state does not match committed scores.")
             start_line = state.last_line + 1
             # Physical-line framing permits scanning the prefix without parsing or scoring it.
             for _ in range(state.last_line - 1):
@@ -245,9 +254,17 @@ def run_replay(
                     break
                 if isinstance(item, Exception):
                     raise RuntimeError(f"Cannot read stream CSV: {item}") from item
+                if state is not None and state.already_committed(item.line_number, item.raw):
+                    continue
 
                 session, reason = _parse_record(item, columns)
                 session_id = session.get("session_id", "").strip()
+                enriched, update = session, None
+                if reason is None and history is not None:
+                    try:
+                        enriched, update = history.prepare(session)
+                    except LateSessionError as error:
+                        reason = str(error)
                 if reason is not None:
                     if state is not None:
                         if not state.save(item.line_number, session_id or None, item.raw, reason=reason):
@@ -260,14 +277,16 @@ def run_replay(
                     LOGGER.warning("Rejected CSV line %d, session %r: %s", item.line_number, session_id, reason)
                 else:
                     try:
-                        score = _score(model, positive_index, session)
+                        score = _score(model, positive_index, enriched)
                     except Exception as error:
                         raise RuntimeError(f"Cannot score CSV line {item.line_number}: {error}") from error
                     if state is not None:
-                        if not state.save(item.line_number, session_id, item.raw, score=score):
+                        if not state.save(item.line_number, session_id, item.raw, score=score, history_update=update):
                             continue
                     else:
                         writer.writerow((session_id, score))
+                    if history is not None:
+                        history.apply(update)
                     stats.scored += 1
 
                 latency = monotonic() - item.read_at

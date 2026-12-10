@@ -109,11 +109,6 @@ def run_experiments(input_path: Path, report_dir: Path, local_dir: Path, output_
             writer.writerow({"configuration": name, **{key: result[key] for key in columns[1:]}})
 
     save_comparison_figures(comparisons, evaluations, labels, destination)
-    selected_evaluation = evaluations[selected]
-    save_evaluation_results(
-        sessions, labels, groups, selected_evaluation.scores, selected_evaluation.validation_folds, report_dir,
-        model_settings=model_metadata(configurations[selected]), prediction_dir=local_dir / selected,
-    )
     fit_and_save(sessions, labels, output_path, config=configurations[selected])
     config_path = output_path.with_name("model_config.json")
     config_path.write_text(json.dumps(asdict(configurations[selected]), indent=2) + "\n", encoding="utf-8")
@@ -159,7 +154,8 @@ def main():
     parser.add_argument("--input", type=Path, default=Path("sessions_train.csv"))
     parser.add_argument("--report-dir", type=Path, default=Path("reports"))
     parser.add_argument("--local-dir", type=Path, default=Path("outputs/experiments"))
-    parser.add_argument("--output", type=Path, default=Path("artifacts/session_risk.joblib"))
+    parser.add_argument("--output", type=Path, default=Path("outputs/experiments/stateless_model.joblib"),
+                        help="Historical stateless selection artifact; does not replace E3 deployment")
     args = parser.parse_args()
     if args.input.resolve() == args.output.resolve():
         parser.error("Input and model output require different paths.")

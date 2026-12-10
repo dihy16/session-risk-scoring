@@ -8,7 +8,7 @@ import sqlite3
 from math import isfinite
 from pathlib import Path
 
-CONTRACT_VERSION = 1
+CONTRACT_VERSION = 2
 
 
 def file_identity(path: Path) -> str:
@@ -55,9 +55,12 @@ class ReplayState:
                     PRIMARY KEY(run_id, line_number),
                     CHECK((risk_score IS NOT NULL AND risk_score>=0 AND risk_score<=1 AND reason IS NULL)
                        OR (risk_score IS NULL AND reason IS NOT NULL)))""")
+                db.execute("""CREATE TABLE account_history (
+                    run_id TEXT NOT NULL, account_id TEXT NOT NULL, state_json TEXT NOT NULL,
+                    PRIMARY KEY(run_id, account_id))""")
                 db.execute("INSERT INTO replay_run VALUES (1,?,?,?,?,1,0)",
                            (self.run_id, input_hash, model_hash, CONTRACT_VERSION))
-            elif tables != {"replay_run", "results"}:
+            elif tables != {"replay_run", "results", "account_history"}:
                 raise ValueError("State database has an unsupported schema; use a different --state path.")
             row = db.execute("SELECT run_id,input_sha256,model_sha256,contract_version FROM replay_run WHERE id=1").fetchone()
             if row != (self.run_id, input_hash, model_hash, CONTRACT_VERSION):
@@ -93,8 +96,21 @@ class ReplayState:
     def _commit(self):
         self.connection.commit()
 
+    def histories(self) -> dict:
+        return {account: json.loads(snapshot) for account, snapshot in self.connection.execute(
+            "SELECT account_id,state_json FROM account_history WHERE run_id=?", (self.run_id,))}
+
+    def already_committed(self, line_number: int, raw: str) -> bool:
+        if line_number > self.last_line:
+            return False
+        row = self.connection.execute("SELECT raw_record FROM results WHERE run_id=? AND line_number=?",
+                                      (self.run_id, line_number)).fetchone()
+        if row != (raw,):
+            raise ValueError("Conflicting retry for an already committed source line.")
+        return True
+
     def save(self, line_number: int, session_id: str | None, raw: str,
-             *, score: float | None = None, reason: str | None = None) -> bool:
+             *, score: float | None = None, reason: str | None = None, history_update=None) -> bool:
         """Commit a result and its checkpoint together; identical retries are no-ops."""
         if (score is None) == (reason is None) or (score is not None and (not isfinite(score) or not 0 <= score <= 1)):
             raise ValueError("A stored result must contain exactly one finite probability or rejection reason.")
@@ -113,6 +129,11 @@ class ReplayState:
             if line_number != self.last_line + 1:
                 raise ValueError("Results must be committed consecutively in source order.")
             self.connection.execute("INSERT INTO results VALUES (?,?,?,?,?,?)", (self.run_id, line_number, *result))
+            if history_update is not None:
+                account, snapshot = history_update
+                self.connection.execute("""INSERT INTO account_history VALUES (?,?,?)
+                    ON CONFLICT(run_id,account_id) DO UPDATE SET state_json=excluded.state_json""",
+                    (self.run_id, account, json.dumps(snapshot, allow_nan=False)))
             self.connection.execute("UPDATE replay_run SET last_line=?,completed=0 WHERE id=1", (line_number,))
             self._commit()
             return True

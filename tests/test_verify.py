@@ -4,6 +4,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import joblib
+
 from session_risk.replay import run_replay
 from session_risk.verify import verify_outputs
 from test_replay import make_stream
@@ -38,6 +40,20 @@ class VerifyTests(unittest.TestCase):
                                state_path=self.scores.parent / "smoke.sqlite3")
         self.assertEqual((stats.scored, stats.rejected), (3, 2))
         self.assertEqual(verify_outputs(fixture, self.model, self.scores, self.rejected), (3, 2))
+
+    def test_e3_late_sessions_are_rejected_without_poisoning_account_history(self):
+        self.assertTrue(joblib.load(self.model).requires_telemetry_history_)
+        self.input.write_text(make_stream(
+            {"event_ts": "2026-01-01T01:00:00Z"},
+            {"event_ts": "2026-01-01T00:00:00Z", "handshake_ms": "999"},
+            {"event_ts": "2026-01-01T02:00:00Z"},
+        ).getvalue(), encoding="utf-8", newline="")
+        with self.assertLogs("session_risk.replay", level="WARNING"):
+            stats = run_replay(self.input, self.model, self.scores, self.rejected,
+                               state_path=self.scores.parent / "history.sqlite3")
+        self.assertEqual((stats.scored, stats.rejected), (2, 1))
+        self.assertIn("precedes", json.loads(self.rejected.read_text())["reason"])
+        self.assertEqual(self.verify(), (2, 1))
 
     def test_rejects_missing_duplicate_reordered_and_invalid_scores(self):
         with self.scores.open(newline="", encoding="utf-8") as file:

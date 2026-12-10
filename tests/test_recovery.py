@@ -180,6 +180,29 @@ replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=
         self.assertEqual((stats.scored, stats.rejected), (4, 2))
         self.assert_complete()
 
+    def test_telemetry_state_resumes_in_the_same_transaction_as_scores(self):
+        self.assertTrue(replay._load_model(self.model)[0].requires_telemetry_history_)
+        self.input.write_text(make_stream(
+            {"event_ts": "2026-01-01T00:00:00Z", "handshake_ms": "10"}, {"event_ts": ""},
+            {"event_ts": "2026-01-01T01:00:00Z", "handshake_ms": "30"},
+            {"event_ts": "2026-01-01T02:00:00Z", "sensor_payload": "broken"},
+            {"event_ts": "2026-01-01T03:00:00Z", "battery_level": "", "sensor_consistency": ""},
+            {"event_ts": "2026-01-01T04:00:00Z", "handshake_ms": "50"},
+        ).getvalue(), encoding="utf-8", newline="")
+        for phase, accepted in (("before_commit", 1), ("after_commit", 2)):
+            with self.subTest(phase=phase):
+                self.crash_process(phase, line=4)
+                with closing(sqlite3.connect(self.state)) as db:
+                    snapshot = json.loads(db.execute("SELECT state_json FROM account_history").fetchone()[0])
+                self.assertEqual(snapshot["count"] + snapshot["pending_count"], accepted)
+                self.run_replay(export_every=1)
+                self.assert_complete()
+                with closing(sqlite3.connect(self.state)) as db:
+                    snapshot = json.loads(db.execute("SELECT state_json FROM account_history").fetchone()[0])
+                self.assertEqual(snapshot["count"] + snapshot["pending_count"], 4)
+                self.assertEqual(snapshot["observed"]["sensor_consistency"] + snapshot["pending_observed"]["sensor_consistency"], 3)
+                self.state.unlink()
+
     def test_database_commit_failure_rolls_back_and_stops_producer(self):
         with patch.object(ReplayState, "_commit", side_effect=sqlite3.OperationalError("disk full")), \
                 patch.object(replay.ReplayStats, "log") as log, self.assertRaisesRegex(sqlite3.Error, "disk full"):
@@ -237,6 +260,16 @@ replay.run_replay(source, model, scores, rejected, state_path=state, queue_size=
             db.execute("DELETE FROM results WHERE line_number=3")
             db.commit()
         with self.assertRaisesRegex(ValueError, "checkpoint.*inconsistent"):
+            self.run_replay()
+        self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), before)
+
+    def test_missing_account_history_is_refused_before_export(self):
+        self.run_replay()
+        before = self.scores.read_bytes(), self.rejected.read_bytes()
+        with closing(sqlite3.connect(self.state)) as db:
+            db.execute("DELETE FROM account_history")
+            db.commit()
+        with self.assertRaisesRegex(ValueError, "history state does not match"):
             self.run_replay()
         self.assertEqual((self.scores.read_bytes(), self.rejected.read_bytes()), before)
 
