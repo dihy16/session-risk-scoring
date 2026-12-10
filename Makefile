@@ -57,7 +57,7 @@ benchmark:
 docker-build:
 	docker build -t "$(IMAGE)" .
 
-# POSIX shell + realpath (Linux/macOS/WSL); native Windows commands are in README.
+# POSIX shell + realpath (Linux/macOS/WSL); native Windows commands are in docs/running.md.
 docker-run:
 	test -f "$(INPUT)"
 	mkdir -p outputs
